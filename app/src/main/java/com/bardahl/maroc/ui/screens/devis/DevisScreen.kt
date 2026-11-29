@@ -929,6 +929,9 @@ fun CreateDevisDialog(
     // PRIX-01 & Promotion Conflict state
     var itemIndexToEditPrice by remember { mutableStateOf<Int?>(null) }
     var tempPriceInput by remember { mutableStateOf("") }
+    // NEW-01: Remise commerciale manuelle par ligne
+    var itemIndexToEditRemise by remember { mutableStateOf<Int?>(null) }
+    var tempRemiseInput by remember { mutableStateOf("") }
     var commercialPromoChoices by remember { mutableStateOf(mapOf<String, String>()) }
 
     val filteredProducts = products.distinctBy {
@@ -1448,15 +1451,17 @@ fun CreateDevisDialog(
                                             if (existing != null) {
                                                 selectedProductsList = selectedProductsList.map {
                                                     if (it.productId == prod.id || it.productReference == prod.reference) {
-                                                        it.copy(quantity = it.quantity + 1, unitsPerBox = prodUpb)
+                                                        val nextQ = if (it.quantity == 0) prodUpb else it.quantity + 1
+                                                        it.copy(quantity = nextQ, unitsPerBox = prodUpb)
                                                     } else it
                                                 }
                                             } else {
+                                                // NEW-04: Initialiser le champ Unité à 0 lorsqu'aucune unité n'a été saisie
                                                 selectedProductsList = selectedProductsList + OrderItem(
                                                     productId = prod.id,
                                                     productName = prod.name,
                                                     productReference = prod.reference,
-                                                    quantity = 1,
+                                                    quantity = 0,
                                                     unitPriceTtc = prod.unitPriceTtc,
                                                     unitsPerBox = prodUpb
                                                 )
@@ -1514,7 +1519,7 @@ fun CreateDevisDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text("% Remise Rapide :", fontSize = 10.sp, color = TextSecondaryDark, fontWeight = FontWeight.Bold)
-                            listOf(0.0, 5.0, 10.0, 15.0, 20.0).forEach { pct ->
+                            listOf(0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0).forEach { pct ->
                                 FilterChip(
                                     selected = false,
                                     onClick = {
@@ -1713,8 +1718,7 @@ fun CreateDevisDialog(
                                             IconButton(
                                                 onClick = {
                                                     if (cartons > 0) {
-                                                        val minAllowed = if (item.freeQuantity > 0 || hasAutoPromoGift) 0 else 1
-                                                        val newQty = (item.quantity - upb).coerceAtLeast(minAllowed)
+                                                        val newQty = (item.quantity - upb).coerceAtLeast(0)
                                                         selectedProductsList = selectedProductsList.mapIndexed { i, itm ->
                                                             if (i == idx) itm.copy(quantity = newQty, unitsPerBox = upb) else itm
                                                         }
@@ -1752,6 +1756,7 @@ fun CreateDevisDialog(
 
                                             IconButton(
                                                 onClick = {
+                                                    // NEW-04: L'ajout d'un carton de 12 unités produit exactement 12 unités si aucune unité n'a été saisie
                                                     val newQty = item.quantity + upb
                                                     selectedProductsList = selectedProductsList.mapIndexed { i, itm ->
                                                         if (i == idx) itm.copy(quantity = newQty, unitsPerBox = upb) else itm
@@ -1773,10 +1778,10 @@ fun CreateDevisDialog(
                                             Text("Unités: ", fontSize = 11.sp, color = TextSecondaryDark)
                                             IconButton(
                                                 onClick = {
-                                                    val minAllowed = if (item.freeQuantity > 0 || hasAutoPromoGift) 0 else 1
-                                                    if (item.quantity > minAllowed) {
+                                                    if (item.quantity > 0) {
+                                                        val newQty = (item.quantity - 1).coerceAtLeast(0)
                                                         selectedProductsList = selectedProductsList.mapIndexed { i, itm ->
-                                                            if (i == idx) itm.copy(quantity = item.quantity - 1, unitsPerBox = upb) else itm
+                                                            if (i == idx) itm.copy(quantity = newQty, unitsPerBox = upb) else itm
                                                         }
                                                     }
                                                 },
@@ -1785,7 +1790,7 @@ fun CreateDevisDialog(
                                                 Icon(
                                                     Icons.Default.RemoveCircleOutline,
                                                     contentDescription = "Moins Unités",
-                                                    tint = if (item.quantity > 1) Color(0xFF007AFF) else TextSecondaryDark,
+                                                    tint = if (item.quantity > 0) Color(0xFF007AFF) else TextSecondaryDark,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
@@ -1830,38 +1835,35 @@ fun CreateDevisDialog(
 
                                     Spacer(modifier = Modifier.height(6.dp))
 
-                                    // Row 4: Remise % et Total ligne TTC
+                                    // Row 4: Remise % et Total ligne TTC (NEW-01: Saisie manuelle de remise commerciale)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        // Remise % Button Chip
+                                        // Remise % Button Chip (Clic pour ouvrir la saisie manuelle sans limite 20%)
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .background(if (item.discountPercentage > 0) Color(0xFF007AFF).copy(alpha = 0.2f) else Color(0xFF222834))
                                                 .border(1.dp, if (item.discountPercentage > 0) Color(0xFF007AFF) else BardahlCardBorder, RoundedCornerShape(6.dp))
                                                 .clickable {
-                                                    val nextRemise = when (item.discountPercentage) {
-                                                        0.0 -> 5.0
-                                                        5.0 -> 10.0
-                                                        10.0 -> 15.0
-                                                        15.0 -> 20.0
-                                                        else -> 0.0
-                                                    }
-                                                    selectedProductsList = selectedProductsList.mapIndexed { i, itm ->
-                                                        if (i == idx) itm.copy(discountPercentage = nextRemise) else itm
-                                                    }
+                                                    itemIndexToEditRemise = idx
+                                                    tempRemiseInput = if (item.discountPercentage > 0.0) {
+                                                        if (item.discountPercentage % 1.0 == 0.0) item.discountPercentage.toInt().toString() else item.discountPercentage.toString()
+                                                    } else ""
                                                 }
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
-                                            Text(
-                                                text = if (item.discountPercentage > 0.0) "-${item.discountPercentage.toInt()}%" else "Remise %",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (item.discountPercentage > 0.0) Color(0xFF007AFF) else TextSecondaryDark
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Icon(Icons.Default.Edit, contentDescription = null, tint = if (item.discountPercentage > 0.0) Color(0xFF007AFF) else TextSecondaryDark, modifier = Modifier.size(10.dp))
+                                                Text(
+                                                    text = if (item.discountPercentage > 0.0) "-${item.discountPercentage.toInt()}%" else "Remise %",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (item.discountPercentage > 0.0) Color(0xFF007AFF) else TextSecondaryDark
+                                                )
+                                            }
                                         }
 
                                         Text(
@@ -2288,13 +2290,14 @@ fun CreateDevisDialog(
                                 Toast.makeText(context, "Client manquant : veuillez rechercher et sélectionner un client.", Toast.LENGTH_LONG).show()
                                 return@Button
                             }
-                            if (selectedProductsList.isEmpty()) {
-                                Toast.makeText(context, "Veuillez ajouter au moins un produit au devis.", Toast.LENGTH_SHORT).show()
+                            val validItems = selectedProductsList.filter { it.quantity > 0 || it.freeQuantity > 0 }
+                            if (validItems.isEmpty()) {
+                                Toast.makeText(context, "Veuillez saisir une quantité supérieure à 0 pour au moins un produit.", Toast.LENGTH_SHORT).show()
                                 return@Button
                             }
 
                             // PROMO-01 & WEB-01: Conserver et inclure toutes les gratuités (auto & manuelles, multi-références)
-                            val finalPurchasedItems = selectedProductsList.mapIndexed { idx, item ->
+                            val finalPurchasedItems = validItems.mapIndexed { idx, item ->
                                 val promoDiscount = promoAnalysis.lineDiscounts[idx] ?: 0.0
                                 val finalPct = if (item.discountPercentage > 0.0) item.discountPercentage else promoDiscount
                                 val earnedFreeItem = promoAnalysis.freeItems.find { it.productId == item.productId || it.productReference == item.productReference }
@@ -2442,6 +2445,112 @@ fun CreateDevisDialog(
                     }
                 }
             )
+        }
+
+        // NEW-01: Dialog de saisie manuelle libre de la remise commerciale (%) par article
+        if (itemIndexToEditRemise != null) {
+            val targetIdx = itemIndexToEditRemise!!
+            val currentTargetItem = selectedProductsList.getOrNull(targetIdx)
+            if (currentTargetItem != null) {
+                var tempRemiseInput by remember(targetIdx) {
+                    mutableStateOf(if (currentTargetItem.discountPercentage > 0.0) String.format(Locale.US, "%.1f", currentTargetItem.discountPercentage).removeSuffix(".0") else "0")
+                }
+                AlertDialog(
+                    onDismissRequest = { itemIndexToEditRemise = null },
+                    containerColor = DarkSurface,
+                    title = {
+                        Text(
+                            "Remise Commerciale (%)",
+                            color = BardahlYellow,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp
+                        )
+                    },
+                    text = {
+                        Column {
+                            Text(
+                                "${currentTargetItem.productReference} - ${currentTargetItem.productName}",
+                                color = TextPrimaryDark,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                "Sélectionnez un palier ou saisissez librement le pourcentage de remise souhaité :",
+                                color = TextSecondaryDark,
+                                fontSize = 12.sp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Paliers rapides
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("0", "5", "10", "15", "20", "25", "30").forEach { pVal ->
+                                    val isSel = tempRemiseInput == pVal
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSel) BardahlYellow else DarkBackground,
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isSel) BardahlYellow else BardahlCardBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { tempRemiseInput = pVal }
+                                    ) {
+                                        Text(
+                                            "$pVal%",
+                                            color = if (isSel) BardahlBlack else TextPrimaryDark,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(vertical = 6.dp),
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            OutlinedTextField(
+                                value = tempRemiseInput,
+                                onValueChange = { tempRemiseInput = it },
+                                label = { Text("Taux de remise (%)") },
+                                trailingIcon = { Text("%", color = BardahlYellow, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 12.dp)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = BardahlYellow,
+                                    unfocusedBorderColor = BardahlCardBorder,
+                                    focusedTextColor = TextPrimaryDark,
+                                    unfocusedTextColor = TextPrimaryDark
+                                )
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val parsed = tempRemiseInput.replace(',', '.').toDoubleOrNull()
+                                if (parsed != null && parsed >= 0.0) {
+                                    val safeRemise = parsed.coerceIn(0.0, 100.0)
+                                    selectedProductsList = selectedProductsList.mapIndexed { i, itm ->
+                                        if (i == targetIdx) itm.copy(discountPercentage = safeRemise) else itm
+                                    }
+                                }
+                                itemIndexToEditRemise = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BardahlYellow, contentColor = BardahlBlack)
+                        ) {
+                            Text("Appliquer", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { itemIndexToEditRemise = null }) {
+                            Text("Annuler", color = TextSecondaryDark)
+                        }
+                    }
+                )
+            }
         }
     }
 }

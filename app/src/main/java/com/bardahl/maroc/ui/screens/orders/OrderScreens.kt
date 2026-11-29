@@ -524,6 +524,7 @@ fun OrderCreateScreen(
 
     // PRIX-01: Price edit state
     var itemIndexToEditPrice by remember { mutableStateOf<Int?>(null) }
+    var itemIndexToEditRemise by remember { mutableStateOf<Int?>(null) }
     var tempPriceInput by remember { mutableStateOf("") }
     var itemToEditIndex by remember { mutableStateOf<Int?>(null) }
     var editCartonsInput by remember { mutableStateOf("") }
@@ -1278,28 +1279,19 @@ fun OrderCreateScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // Remise % Button Chip
+                                    // Remise % Button Chip (NEW-01: dialogue de saisie libre sans limite 20%)
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(if (item.discountPercentage > 0) Color(0xFF007AFF).copy(alpha = 0.2f) else Color(0xFF222834))
                                             .border(1.dp, if (item.discountPercentage > 0) Color(0xFF007AFF) else BardahlCardBorder, RoundedCornerShape(6.dp))
                                             .clickable {
-                                                val nextRemise = when (item.discountPercentage) {
-                                                    0.0 -> 5.0
-                                                    5.0 -> 10.0
-                                                    10.0 -> 15.0
-                                                    15.0 -> 20.0
-                                                    else -> 0.0
-                                                }
-                                                selectedItems = selectedItems.mapIndexed { i, itm ->
-                                                    if (i == idx) itm.copy(discountPercentage = nextRemise) else itm
-                                                }
+                                                itemIndexToEditRemise = idx
                                             }
                                             .padding(horizontal = 8.dp, vertical = 4.dp)
                                     ) {
                                         Text(
-                                            text = if (item.discountPercentage > 0.0) "-${item.discountPercentage.toInt()}%" else "Remise %",
+                                            text = if (item.discountPercentage > 0.0) "-${String.format(java.util.Locale.US, "%.1f", item.discountPercentage).removeSuffix(".0")}%" else "Remise %",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (item.discountPercentage > 0.0) Color(0xFF007AFF) else TextSecondaryDark
@@ -1637,7 +1629,7 @@ fun OrderCreateScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("0", "5", "10", "15", "20").forEach { pct ->
+                    listOf("0", "5", "10", "15", "20", "25", "30", "35").forEach { pct ->
                         val isSelected = globalRemisePercentStr == pct && globalRemiseMontantStr.isBlank()
                         FilterChip(
                             selected = isSelected,
@@ -2006,6 +1998,7 @@ fun OrderCreateScreen(
         val prod = productToQuantityPick!!
         var quantityInput by remember { mutableStateOf("0") }
         var freeQuantityInput by remember { mutableStateOf("0") }
+        var discountInput by remember { mutableStateOf("0") }
         var promoTagInput by remember { mutableStateOf("") }
 
         AlertDialog(
@@ -2247,8 +2240,52 @@ fun OrderCreateScreen(
                         }
                     }
 
+                    // NEW-03: Champ Remise Commerciale (%) avec boutons d'accès rapide
+                    Text("Remise Commerciale (%) :", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF007AFF))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("0", "5", "10", "15", "20", "25").forEach { rPct ->
+                            val isSel = discountInput == rPct
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isSel) Color(0xFF007AFF) else DarkBackground,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, if (isSel) Color(0xFF007AFF) else BardahlCardBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { discountInput = rPct }
+                            ) {
+                                Text(
+                                    "$rPct%",
+                                    color = if (isSel) Color.White else TextPrimaryDark,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = discountInput,
+                        onValueChange = { discountInput = it },
+                        label = { Text("Taux Remise Ligne (%)", fontSize = 11.sp, color = TextSecondaryDark) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF007AFF),
+                            unfocusedBorderColor = BardahlCardBorder,
+                            focusedTextColor = TextPrimaryDark,
+                            unfocusedTextColor = TextPrimaryDark
+                        )
+                    )
+
                     val qtyInt = quantityInput.toIntOrNull() ?: 0
-                    val brutTotal = qtyInt * prod.unitPriceTtc
+                    val discPct = discountInput.replace(',', '.').toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
+                    val rawTotal = qtyInt * prod.unitPriceTtc
+                    val brutTotal = rawTotal * (1.0 - discPct / 100.0)
 
                     Box(
                         modifier = Modifier
@@ -2260,7 +2297,8 @@ fun OrderCreateScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                text = "Total Ligne TTC: ${String.format("%.2f DH", brutTotal)}",
+                                text = "Total Ligne TTC: ${String.format(java.util.Locale.US, "%.2f DH", brutTotal)}" +
+                                    if (discPct > 0.0) " (-${String.format(java.util.Locale.US, "%.1f", discPct).removeSuffix(".0")}%)" else "",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Black,
                                 color = BardahlYellow
@@ -2274,6 +2312,7 @@ fun OrderCreateScreen(
                     onClick = {
                         val qty = quantityInput.toIntOrNull() ?: 0
                         val freeQty = freeQuantityInput.toIntOrNull() ?: 0
+                        val disc = discountInput.replace(',', '.').toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
                         if (qty > 0 || freeQty > 0) {
                             val existing = selectedItems.find { it.productId == prod.id }
                             selectedItems = if (existing != null) {
@@ -2281,6 +2320,7 @@ fun OrderCreateScreen(
                                     if (it.productId == prod.id) it.copy(
                                         quantity = it.quantity + qty,
                                         freeQuantity = it.freeQuantity + freeQty,
+                                        discountPercentage = if (disc > 0.0) disc else it.discountPercentage,
                                         promoTag = promoTagInput
                                     ) else it
                                 }
@@ -2291,6 +2331,7 @@ fun OrderCreateScreen(
                                     productReference = prod.reference,
                                     quantity = qty,
                                     freeQuantity = freeQty,
+                                    discountPercentage = disc,
                                     promoTag = promoTagInput,
                                     unitPriceTtc = prod.unitPriceTtc,
                                     unitsPerBox = prod.unitsPerBox
@@ -2483,6 +2524,112 @@ fun OrderCreateScreen(
                     }
                 }
             )
+        }
+
+        // NEW-01: Dialog de saisie manuelle libre de la remise commerciale (%) par article en commande
+        if (itemIndexToEditRemise != null) {
+            val targetIdx = itemIndexToEditRemise!!
+            val currentTargetItem = selectedItems.getOrNull(targetIdx)
+            if (currentTargetItem != null) {
+                var tempRemiseInput by remember(targetIdx) {
+                    mutableStateOf(if (currentTargetItem.discountPercentage > 0.0) String.format(java.util.Locale.US, "%.1f", currentTargetItem.discountPercentage).removeSuffix(".0") else "0")
+                }
+                AlertDialog(
+                    onDismissRequest = { itemIndexToEditRemise = null },
+                    containerColor = DarkSurface,
+                    title = {
+                        Text(
+                            "Remise Commerciale (%)",
+                            color = BardahlYellow,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp
+                        )
+                    },
+                    text = {
+                        Column {
+                            Text(
+                                "${currentTargetItem.productReference} - ${currentTargetItem.productName}",
+                                color = TextPrimaryDark,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                "Sélectionnez un palier ou saisissez librement le pourcentage de remise souhaité :",
+                                color = TextSecondaryDark,
+                                fontSize = 12.sp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Paliers rapides
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("0", "5", "10", "15", "20", "25", "30").forEach { pVal ->
+                                    val isSel = tempRemiseInput == pVal
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSel) BardahlYellow else DarkBackground,
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isSel) BardahlYellow else BardahlCardBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { tempRemiseInput = pVal }
+                                    ) {
+                                        Text(
+                                            "$pVal%",
+                                            color = if (isSel) BardahlBlack else TextPrimaryDark,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(vertical = 6.dp),
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            OutlinedTextField(
+                                value = tempRemiseInput,
+                                onValueChange = { tempRemiseInput = it },
+                                label = { Text("Taux de remise (%)") },
+                                trailingIcon = { Text("%", color = BardahlYellow, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 12.dp)) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = BardahlYellow,
+                                    unfocusedBorderColor = BardahlCardBorder,
+                                    focusedTextColor = TextPrimaryDark,
+                                    unfocusedTextColor = TextPrimaryDark
+                                )
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val parsed = tempRemiseInput.replace(',', '.').toDoubleOrNull()
+                                if (parsed != null && parsed >= 0.0) {
+                                    val safeRemise = parsed.coerceIn(0.0, 100.0)
+                                    selectedItems = selectedItems.mapIndexed { i, itm ->
+                                        if (i == targetIdx) itm.copy(discountPercentage = safeRemise) else itm
+                                    }
+                                }
+                                itemIndexToEditRemise = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BardahlYellow, contentColor = BardahlBlack)
+                        ) {
+                            Text("Appliquer", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { itemIndexToEditRemise = null }) {
+                            Text("Annuler", color = TextSecondaryDark)
+                        }
+                    }
+                )
+            }
         }
     }
 }

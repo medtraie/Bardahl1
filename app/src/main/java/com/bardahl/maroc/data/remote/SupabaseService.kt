@@ -842,9 +842,33 @@ class SupabaseService(
                     } else emptyList()
 
                     val rawFreeRefs = obj.optString("free_product_ref", "")
-                    val parsedFreeRefs = if (rawFreeRefs.isNotBlank()) {
-                        rawFreeRefs.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                    } else emptyList()
+                    val parsedFreeRefs = mutableListOf<String>()
+                    val parsedFreeQuantities = mutableMapOf<String, Int>()
+
+                    if (rawFreeRefs.isNotBlank()) {
+                        rawFreeRefs.split(",").forEach { part ->
+                            val trimmed = part.trim()
+                            if (trimmed.isNotBlank() && parsedFreeRefs.size < 3) {
+                                val pieces = trimmed.split(":").map { it.trim() }
+                                val ref = pieces[0]
+                                val qty = pieces.getOrNull(1)?.toIntOrNull() ?: obj.optInt("free_quantity", 1)
+                                if (ref.isNotBlank()) {
+                                    parsedFreeRefs.add(ref)
+                                    parsedFreeQuantities[ref] = qty
+                                }
+                            }
+                        }
+                    }
+                    val fpqObj = obj.optJSONObject("free_product_quantities")
+                    if (fpqObj != null) {
+                        val keys = fpqObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            parsedFreeQuantities[k] = fpqObj.optInt(k, 1)
+                        }
+                    }
+
+                    val promoThreshold = if (obj.has("threshold") && !obj.isNull("threshold")) obj.optDouble("threshold", 1.0) else 1.0
 
                     list.add(
                         Promotion(
@@ -859,12 +883,13 @@ class SupabaseService(
                             targetProductRef = if (parsedTargetRefs.isNotEmpty()) parsedTargetRefs.first() else obj.optString("target_product_ref", null),
                             targetProductRefs = parsedTargetRefs,
                             targetProductName = obj.optString("target_product_name", null),
-                            threshold = obj.optDouble("threshold", 10.0),
+                            threshold = promoThreshold,
                             discountPercent = obj.optDouble("discount_percent", 0.0),
                             freeItemType = fFreeItemType,
                             freeProductId = obj.optString("free_product_id", null),
                             freeProductRef = if (parsedFreeRefs.isNotEmpty()) parsedFreeRefs.first() else obj.optString("free_product_ref", null),
                             freeProductRefs = parsedFreeRefs,
+                            freeProductQuantities = parsedFreeQuantities,
                             freeProductName = obj.optString("free_product_name", null),
                             freeQuantity = obj.optInt("free_quantity", 0),
                             tiers = tiersList,

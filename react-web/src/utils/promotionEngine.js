@@ -506,28 +506,33 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
           giftSummary = `${freeQuantity} carton(s) offert(s) de ${sourceItem.productName} (Même réf. ${sourceItem.reference})`
         }
       } else {
-        const giftRefs = (promo.freeProductRefs && Array.isArray(promo.freeProductRefs) && promo.freeProductRefs.length > 0)
+        // NEW-05: Maximum 3 références cadeaux et quantité individuelle par référence
+        const rawGiftRefs = (promo.freeProductRefs && Array.isArray(promo.freeProductRefs) && promo.freeProductRefs.length > 0)
           ? promo.freeProductRefs
           : (promo.freeProductRef ? [promo.freeProductRef] : (promo.freeProductId ? [promo.freeProductId] : []))
+        const giftRefs = rawGiftRefs.slice(0, 3)
 
         if (giftRefs.length > 0) {
-          const names = []
+          const summaries = []
           giftRefs.forEach(gRef => {
             const giftMeta = productMetaMap[gRef] || allProducts.find(p => p.reference === gRef || p.id === gRef) || {}
             const r = giftMeta.reference || gRef
             const n = giftMeta.name || r
-            names.push(n)
+            const indQty = (promo.freeProductQuantities && promo.freeProductQuantities[gRef] !== undefined)
+              ? (parseInt(promo.freeProductQuantities[gRef], 10) || 1)
+              : (freeQuantity || 1)
+            summaries.push(`${indQty} ctn ${r}`)
             freeItems.push({
               productId: giftMeta.id || gRef,
               reference: r,
               productName: n,
-              qtyGratuit: freeQuantity,
+              qtyGratuit: indQty,
               priceTtc: 0,
               promoId: promo.id,
               promoName: promo.name
             })
           })
-          giftSummary = `${freeQuantity} carton(s) offert(s) (${names.join(' + ')})`
+          giftSummary = `Cadeaux offerts : ${summaries.join(' + ')}`
         }
       }
     }

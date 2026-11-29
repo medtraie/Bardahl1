@@ -409,6 +409,27 @@ export async function dbGetPromotions() {
       if (row.target_product_ref) {
         targetProductRefs = String(row.target_product_ref).split(',').map(s => s.trim()).filter(Boolean)
       }
+
+      const freeProductRefs = []
+      const freeProductQuantities = {}
+      if (row.free_product_ref) {
+        const parts = String(row.free_product_ref).split(',').map(s => s.trim()).filter(Boolean)
+        parts.forEach(part => {
+          if (part.includes(':')) {
+            const [r, qStr] = part.split(':')
+            const rTrim = r.trim()
+            const qVal = parseInt(qStr, 10) || 1
+            if (rTrim) {
+              freeProductRefs.push(rTrim)
+              freeProductQuantities[rTrim] = qVal
+            }
+          } else {
+            freeProductRefs.push(part)
+            freeProductQuantities[part] = 1
+          }
+        })
+      }
+
       return {
         id: row.id,
         name: row.name,
@@ -424,7 +445,9 @@ export async function dbGetPromotions() {
         discountPercent: parseFloat(row.discount_percent) || 0,
         freeItemType: row.free_item_type || 'SAME_PRODUCT',
         freeProductId: row.free_product_id,
-        freeProductRef: row.free_product_ref,
+        freeProductRef: freeProductRefs[0] || row.free_product_ref,
+        freeProductRefs: freeProductRefs.slice(0, 3),
+        freeProductQuantities: freeProductQuantities,
         freeProductName: row.free_product_name,
         freeQuantity: parseInt(row.free_quantity, 10) || 0,
         tiers: row.tiers || [],
@@ -446,6 +469,15 @@ export async function dbAddPromotion(p) {
       ? p.targetProductRefs.join(',')
       : (p.targetProductRef || null)
 
+    const freeRefsList = (p.freeProductRefs && Array.isArray(p.freeProductRefs) && p.freeProductRefs.length > 0)
+      ? p.freeProductRefs.slice(0, 3)
+      : (p.freeProductRef ? [p.freeProductRef] : [])
+
+    const freeQuantities = p.freeProductQuantities || {}
+    const freeRefsString = freeRefsList.length > 0
+      ? freeRefsList.map(r => `${r}:${freeQuantities[r] || 1}`).join(',')
+      : (p.freeProductRef || null)
+
     const payload = {
       id: p.id || `promo_${Date.now()}`,
       name: p.name,
@@ -460,7 +492,7 @@ export async function dbAddPromotion(p) {
       discount_percent: parseFloat(p.discountPercent) || 0,
       free_item_type: p.freeItemType || null,
       free_product_id: p.freeProductId || null,
-      free_product_ref: p.freeProductRef || null,
+      free_product_ref: freeRefsString,
       free_product_name: p.freeProductName || null,
       free_quantity: parseInt(p.freeQuantity, 10) || 0,
       tiers: p.tiers || [],
@@ -484,6 +516,15 @@ export async function dbUpdatePromotion(p) {
       ? p.targetProductRefs.join(',')
       : (p.targetProductRef || null)
 
+    const freeRefsList = (p.freeProductRefs && Array.isArray(p.freeProductRefs) && p.freeProductRefs.length > 0)
+      ? p.freeProductRefs.slice(0, 3)
+      : (p.freeProductRef ? [p.freeProductRef] : [])
+
+    const freeQuantities = p.freeProductQuantities || {}
+    const freeRefsString = freeRefsList.length > 0
+      ? freeRefsList.map(r => `${r}:${freeQuantities[r] || 1}`).join(',')
+      : (p.freeProductRef || null)
+
     const payload = {
       name: p.name,
       description: p.description || '',
@@ -497,7 +538,7 @@ export async function dbUpdatePromotion(p) {
       discount_percent: parseFloat(p.discountPercent) || 0,
       free_item_type: p.freeItemType || null,
       free_product_id: p.freeProductId || null,
-      free_product_ref: p.freeProductRef || null,
+      free_product_ref: freeRefsString,
       free_product_name: p.freeProductName || null,
       free_quantity: parseInt(p.freeQuantity, 10) || 0,
       tiers: p.tiers || [],

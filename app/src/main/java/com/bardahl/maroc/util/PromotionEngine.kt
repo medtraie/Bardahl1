@@ -70,35 +70,35 @@ object PromotionEngine {
     val defaultPromotions: List<Promotion> = listOf(
         Promotion(
             id = "promo_1",
-            name = "Offre Volume Additifs (5% dès 10 cartons)",
-            description = "À partir de 10 cartons achetés dans la famille Additifs -> 5% de remise sur la famille.",
+            name = "Offre Volume Additifs (5% dès 2 cartons)",
+            description = "À partir de 2 cartons achetés dans la famille Additifs -> 5% de remise sur la famille.",
             type = PromotionType.TYPE_1,
             targetType = PromoTargetType.FAMILY,
             targetFamily = "ADDITIFS",
-            threshold = 10.0,
+            threshold = 2.0,
             discountPercent = 5.0
         ),
         Promotion(
             id = "promo_2a",
-            name = "Promo XTRA 10W40 (5% + 1 Offert Même Réf)",
-            description = "Dès 10 cartons de XTRA 10W40 -> 5% remise + 1 carton gratuit identique.",
+            name = "Promo XTRA 10W40 (5% + 1 Offert Dès 4 Cartons)",
+            description = "Dès 4 cartons de XTRA 10W40 -> 5% remise + 1 carton gratuit identique.",
             type = PromotionType.TYPE_2,
             targetType = PromoTargetType.PRODUCT,
             targetProductRef = "34131",
             targetProductName = "Bardahl XTRA 10W40 1L",
-            threshold = 10.0,
+            threshold = 4.0,
             discountPercent = 5.0,
             freeItemType = FreeItemType.SAME_PRODUCT,
             freeQuantity = 1
         ),
         Promotion(
             id = "promo_2b",
-            name = "Offre Lubrifiants (5% + 2 Plasma Booster Offerts)",
-            description = "Dès 10 cartons de Lubrifiants Auto -> 5% remise + 2 cartons Plasma Booster offerts.",
+            name = "Offre Lubrifiants (5% + 2 Plasma Booster Dès 3 Cartons)",
+            description = "Dès 3 cartons de Lubrifiants Auto -> 5% remise + 2 cartons Plasma Booster offerts.",
             type = PromotionType.TYPE_2,
             targetType = PromoTargetType.FAMILY,
             targetFamily = "LUBRIFIANTS AUTO",
-            threshold = 10.0,
+            threshold = 3.0,
             discountPercent = 5.0,
             freeItemType = FreeItemType.DIFFERENT_PRODUCT,
             freeProductRef = "2530B",
@@ -107,27 +107,27 @@ object PromotionEngine {
         ),
         Promotion(
             id = "promo_tiers",
-            name = "Paliers Progressifs Graisses (10/20/30 cartons)",
-            description = "Paliers exclusifs : 10 cartons = 5% + 1 | 20 cartons = 7% + 2 | 30 cartons = 10% + 3 offerts.",
+            name = "Paliers Progressifs Graisses (2/5/10 cartons)",
+            description = "Paliers exclusifs : 2 cartons = 5% + 1 | 5 cartons = 7% + 2 | 10 cartons = 10% + 3 offerts.",
             type = PromotionType.TYPE_2,
             targetType = PromoTargetType.FAMILY,
             targetFamily = "GRAISSES",
-            threshold = 10.0,
+            threshold = 2.0,
             freeItemType = FreeItemType.SAME_PRODUCT,
             tiers = listOf(
-                PromotionTier(threshold = 10, discountPercent = 5.0, freeQuantity = 1),
-                PromotionTier(threshold = 20, discountPercent = 7.0, freeQuantity = 2),
-                PromotionTier(threshold = 30, discountPercent = 10.0, freeQuantity = 3)
+                PromotionTier(threshold = 2, discountPercent = 5.0, freeQuantity = 1),
+                PromotionTier(threshold = 5, discountPercent = 7.0, freeQuantity = 2),
+                PromotionTier(threshold = 10, discountPercent = 10.0, freeQuantity = 3)
             )
         ),
         Promotion(
             id = "promo_3",
-            name = "Pack Atelier Pro (5% + Bon d'Achat 100 DH)",
-            description = "Dès 10 cartons Produits Atelier -> 5% remise + 100 DH déduit immédiatement.",
+            name = "Pack Atelier Pro (5% + Bon d'Achat 100 DH Dès 1 Carton)",
+            description = "Dès 1 carton Produits Atelier -> 5% remise + 100 DH déduit immédiatement.",
             type = PromotionType.TYPE_3,
             targetType = PromoTargetType.FAMILY,
             targetFamily = "PRODUITS ATELIER",
-            threshold = 10.0,
+            threshold = 1.0,
             discountPercent = 5.0,
             voucherAmount = 100.0
         ),
@@ -217,24 +217,50 @@ object PromotionEngine {
         if (!selectedPromoId.isNullOrBlank() && selectedPromoId != "AUTO") {
             val chosen = promotions.find { it.id == selectedPromoId }
             if (chosen != null) {
-                val famList = getTargetFamilyList(chosen)
                 val currentVal = if (chosen.targetType == PromoTargetType.FAMILY) {
+                    val famList = getTargetFamilyList(chosen).map { it.trim().lowercase() }
                     var sumCartons = 0
                     var sumAmount = 0.0
-                    famList.forEach { rawFam ->
-                        val fam = rawFam.uppercase()
-                        val normFam = normalizeFamily(fam)
-                        val st = familyStats[normFam] ?: familyStats[fam]
-                        if (st != null) {
-                            sumCartons += st.totalCartons
-                            sumAmount += st.totalAmountTtc
+                    items.forEach { itm ->
+                        val meta = productMap[itm.productId] ?: productMap[itm.productReference]
+                        val cat = meta?.categoryId ?: "FA0015"
+                        val famObj = BardahlFamilies.resolve(cat)
+                        val itemFamTokens = listOf(
+                            cat.lowercase(),
+                            famObj.code.lowercase(),
+                            famObj.label.lowercase(),
+                            normalizeFamily(cat).lowercase(),
+                            normalizeFamily(famObj.label).lowercase()
+                        )
+                        val isFamMatch = famList.any { tf ->
+                            val ntf = normalizeFamily(tf).lowercase()
+                            itemFamTokens.any { tok -> tok == tf || tok == ntf || tok.contains(tf) || tf.contains(tok) }
+                        }
+                        if (isFamMatch) {
+                            val upb = meta?.unitsPerBox ?: (if (itm.unitsPerBox > 0) itm.unitsPerBox else 12)
+                            sumCartons += itm.quantity / upb
+                            sumAmount += itm.unitPriceTtc * itm.quantity
                         }
                     }
                     if (chosen.type == PromotionType.TYPE_4) sumAmount else sumCartons.toDouble()
                 } else {
-                    val pKey = chosen.targetProductId ?: chosen.targetProductRef ?: ""
-                    val st = productStats[pKey] ?: if (!chosen.targetProductRef.isNullOrBlank()) productStats[chosen.targetProductRef] else null
-                    (st?.totalCartons ?: 0).toDouble()
+                    val targetRefs = (chosen.targetProductRefs + listOfNotNull(chosen.targetProductRef, chosen.targetProductId))
+                        .map { it.trim().lowercase() }
+                        .filter { it.isNotBlank() }
+                    var sumCartons = 0
+                    items.forEach { itm ->
+                        val meta = productMap[itm.productId] ?: productMap[itm.productReference]
+                        val itemKeys = listOfNotNull(itm.productId, itm.productReference, meta?.id, meta?.reference, meta?.code)
+                            .map { it.trim().lowercase() }
+                        val matchesRef = targetRefs.any { it in itemKeys }
+                        val matchesName = !chosen.targetProductName.isNullOrBlank() && 
+                            (itm.productName.contains(chosen.targetProductName!!, ignoreCase = true) || (meta != null && meta.name.contains(chosen.targetProductName!!, ignoreCase = true)))
+                        if (matchesRef || matchesName) {
+                            val upb = meta?.unitsPerBox ?: (if (itm.unitsPerBox > 0) itm.unitsPerBox else 12)
+                            sumCartons += itm.quantity / upb
+                        }
+                    }
+                    sumCartons.toDouble()
                 }
 
                 val minThreshold = if (chosen.tiers.isNotEmpty()) {
@@ -247,6 +273,7 @@ object PromotionEngine {
                 val isReached = currentVal >= minThreshold
                 val missingVal = maxOf(0.0, minThreshold - currentVal)
                 val unitLabel = if (chosen.type == PromotionType.TYPE_4) "DH TTC" else "carton(s)"
+                val famList = getTargetFamilyList(chosen)
                 val targetLabel = if (chosen.targetType == PromoTargetType.FAMILY) {
                     if (famList.size > 1) "les gammes ${famList.joinToString(", ")}" else "la gamme ${famList.firstOrNull() ?: chosen.targetFamily ?: ""}"
                 } else (chosen.targetProductName ?: chosen.targetProductRef ?: "ce produit")
@@ -279,21 +306,33 @@ object PromotionEngine {
             var appliedTier: PromotionTier? = null
 
             if (promo.targetType == PromoTargetType.FAMILY) {
-                val famList = getTargetFamilyList(promo)
+                val famList = getTargetFamilyList(promo).map { it.trim().lowercase() }
                 var aggCartons = 0
                 var aggAmount = 0.0
-                val aggIndices = mutableListOf<Int>()
-                famList.forEach { rawFam ->
-                    val targetFam = rawFam.uppercase()
-                    val normTargetFam = normalizeFamily(targetFam)
-                    val stat = familyStats[normTargetFam] ?: familyStats[targetFam]
-                    if (stat != null) {
-                        aggCartons += stat.totalCartons
-                        aggAmount += stat.totalAmountTtc
-                        aggIndices.addAll(stat.indices)
+                val distinctIndices = mutableListOf<Int>()
+                items.forEachIndexed { idx, itm ->
+                    val meta = productMap[itm.productId] ?: productMap[itm.productReference]
+                    val cat = meta?.categoryId ?: "FA0015"
+                    val famObj = BardahlFamilies.resolve(cat)
+                    val itemFamTokens = listOf(
+                        cat.lowercase(),
+                        famObj.code.lowercase(),
+                        famObj.label.lowercase(),
+                        normalizeFamily(cat).lowercase(),
+                        normalizeFamily(famObj.label).lowercase()
+                    )
+                    val isFamMatch = famList.any { tf ->
+                        val ntf = normalizeFamily(tf).lowercase()
+                        itemFamTokens.any { tok -> tok == tf || tok == ntf || tok.contains(tf) || tf.contains(tok) }
+                    }
+                    if (isFamMatch) {
+                        val upb = meta?.unitsPerBox ?: (if (itm.unitsPerBox > 0) itm.unitsPerBox else 12)
+                        aggCartons += itm.quantity / upb
+                        aggAmount += itm.unitPriceTtc * itm.quantity
+                        distinctIndices.add(idx)
                     }
                 }
-                val distinctIndices = aggIndices.distinct()
+
                 if (distinctIndices.isNotEmpty()) {
                     if (promo.type == PromotionType.TYPE_4) {
                         currentVal = aggAmount
@@ -326,21 +365,38 @@ object PromotionEngine {
                     }
                 }
             } else {
-                val pKey = promo.targetProductId ?: promo.targetProductRef ?: ""
-                val stat = productStats[pKey]
-                if (stat != null) {
-                    currentVal = stat.totalCartons.toDouble()
+                val targetRefs = (promo.targetProductRefs + listOfNotNull(promo.targetProductRef, promo.targetProductId))
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotBlank() }
+                var aggCartons = 0
+                val distinctIndices = mutableListOf<Int>()
+                items.forEachIndexed { idx, itm ->
+                    val meta = productMap[itm.productId] ?: productMap[itm.productReference]
+                    val itemKeys = listOfNotNull(itm.productId, itm.productReference, meta?.id, meta?.reference, meta?.code)
+                        .map { it.trim().lowercase() }
+                    val matchesRef = targetRefs.any { it in itemKeys }
+                    val matchesName = !promo.targetProductName.isNullOrBlank() && 
+                        (itm.productName.contains(promo.targetProductName!!, ignoreCase = true) || (meta != null && meta.name.contains(promo.targetProductName!!, ignoreCase = true)))
+                    if (matchesRef || matchesName) {
+                        val upb = meta?.unitsPerBox ?: (if (itm.unitsPerBox > 0) itm.unitsPerBox else 12)
+                        aggCartons += itm.quantity / upb
+                        distinctIndices.add(idx)
+                    }
+                }
+
+                if (distinctIndices.isNotEmpty()) {
+                    currentVal = aggCartons.toDouble()
                     if (promo.tiers.isNotEmpty()) {
                         val sortedTiers = promo.tiers.sortedByDescending { it.threshold }
                         val matched = sortedTiers.firstOrNull { currentVal >= it.threshold }
                         if (matched != null && (matched.discountPercent > 0 || matched.freeQuantity > 0 || matched.voucherAmount > 0 || (promo.type == PromotionType.TYPE_5 && (matched.unitPrice ?: 0.0) > 0.0))) {
                             isEligible = true
                             appliedTier = matched
-                            applicableIndices = stat.indices
+                            applicableIndices = distinctIndices
                         }
                     } else if (currentVal >= promo.threshold && (promo.type != PromotionType.TYPE_5 || (promo.unitPrice ?: 0.0) > 0.0)) {
                         isEligible = true
-                        applicableIndices = stat.indices
+                        applicableIndices = distinctIndices
                     }
                 }
             }
@@ -440,20 +496,23 @@ object PromotionEngine {
                     }
                 } else {
                     val giftRefs = if (cp.promo.freeProductRefs.isNotEmpty()) {
-                        cp.promo.freeProductRefs
+                        cp.promo.freeProductRefs.take(3)
                     } else {
-                        listOfNotNull(cp.promo.freeProductRef ?: cp.promo.freeProductId)
+                        listOfNotNull(cp.promo.freeProductRef ?: cp.promo.freeProductId).take(3)
                     }
 
                     if (giftRefs.isNotEmpty()) {
                         val names = mutableListOf<String>()
                         giftRefs.forEach { gRef ->
-                            val giftMeta = productMap[gRef] ?: allProducts.find { it.reference.equals(gRef, ignoreCase = true) || it.id == gRef }
+                            val giftMeta = productMap[gRef] ?: allProducts.find { it.reference.equals(gRef, ignoreCase = true) || it.id == gRef || it.code.equals(gRef, ignoreCase = true) }
                             val giftRef = giftMeta?.reference ?: gRef
                             val giftName = giftMeta?.name ?: cp.promo.freeProductName ?: giftRef
                             val upb = giftMeta?.unitsPerBox ?: 12
-                            val freeUnits = cp.freeQuantity * upb
-                            names.add(giftName)
+                            val indQty = cp.promo.freeProductQuantities[gRef]
+                                ?: cp.promo.freeProductQuantities[giftRef]
+                                ?: (if (cp.freeQuantity > 0) cp.freeQuantity else 1)
+                            val freeUnits = indQty * upb
+                            names.add("${indQty} ctn de $giftName")
                             freeItems.add(
                                 OrderItem(
                                     productId = giftMeta?.id ?: gRef,
@@ -467,7 +526,7 @@ object PromotionEngine {
                                 )
                             )
                         }
-                        giftSummary = "${cp.freeQuantity} carton(s) gratuit(s) (${names.joinToString(" + ")})"
+                        giftSummary = "Cadeaux offerts : ${names.joinToString(" + ")}"
                     }
                 }
             }

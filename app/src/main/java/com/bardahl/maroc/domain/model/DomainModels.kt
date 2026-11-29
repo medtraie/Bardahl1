@@ -265,6 +265,7 @@ data class Promotion(
     val freeProductId: String? = null,
     val freeProductRef: String? = null,
     val freeProductRefs: List<String> = emptyList(),
+    val freeProductQuantities: Map<String, Int> = emptyMap(),
     val freeProductName: String? = null,
     val freeQuantity: Int = 0,
     val tiers: List<PromotionTier> = emptyList(),

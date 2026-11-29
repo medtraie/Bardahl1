@@ -53,6 +53,7 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
   const [formFreeItemType, setFormFreeItemType] = useState('SAME_PRODUCT')
   const [formFreeProductRef, setFormFreeProductRef] = useState('')
   const [formFreeProductRefs, setFormFreeProductRefs] = useState([])
+  const [formFreeProductQuantities, setFormFreeProductQuantities] = useState({})
   const [freeProductSearchQuery, setFreeProductSearchQuery] = useState('')
   const [showFreeDropdown, setShowFreeDropdown] = useState(false)
 
@@ -329,7 +330,12 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
   const handleAddFreeProduct = (prod) => {
     if (!prod || !prod.reference) return
     if (!formFreeProductRefs.includes(prod.reference)) {
+      if (formFreeProductRefs.length >= 3) {
+        alert("Maximum 3 références cadeaux autorisées par promotion (Règle NEW-05).")
+        return
+      }
       setFormFreeProductRefs(prev => [...prev, prod.reference])
+      setFormFreeProductQuantities(prev => ({ ...prev, [prod.reference]: prev[prod.reference] || 1 }))
       setFormFreeProductRef(prod.reference)
     }
     setFreeProductSearchQuery('')
@@ -344,10 +350,16 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
       }
       return updated
     })
+    setFormFreeProductQuantities(prev => {
+      const next = { ...prev }
+      delete next[refToRemove]
+      return next
+    })
   }
 
   const handleClearAllFreeProducts = () => {
     setFormFreeProductRefs([])
+    setFormFreeProductQuantities({})
     setFormFreeProductRef('')
   }
 
@@ -411,6 +423,7 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
     setFormFreeItemType('SAME_PRODUCT')
     setFormFreeProductRef(initialProduct?.reference || '34131')
     setFormFreeProductRefs(initialProduct ? [initialProduct.reference] : ['34131'])
+    setFormFreeProductQuantities(initialProduct ? { [initialProduct.reference]: 1 } : { '34131': 1 })
     setFreeProductSearchQuery('')
     setShowFreeDropdown(false)
 
@@ -468,8 +481,10 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
     const freeRefs = (promo.freeProductRefs && Array.isArray(promo.freeProductRefs) && promo.freeProductRefs.length > 0)
       ? promo.freeProductRefs
       : (promo.freeProductRef ? [promo.freeProductRef] : (products[0] ? [products[0].reference] : []))
-    setFormFreeProductRefs(freeRefs)
+    setFormFreeProductRefs(freeRefs.slice(0, 3))
     setFormFreeProductRef(freeRefs[0] || promo.freeProductRef || products[0]?.reference || '')
+    const initFreeQuantities = promo.freeProductQuantities || freeRefs.reduce((acc, r) => ({ ...acc, [r]: 1 }), {})
+    setFormFreeProductQuantities(initFreeQuantities)
     setFreeProductSearchQuery('')
     setShowFreeDropdown(false)
 
@@ -573,7 +588,8 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
       hasTiers: hasTiers,
       tiers: cleanTiers,
       freeItemType: formType === 'TYPE_2' ? formFreeItemType : undefined,
-      freeProductRefs: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? formFreeProductRefs : undefined,
+      freeProductRefs: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? formFreeProductRefs.slice(0, 3) : undefined,
+      freeProductQuantities: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? formFreeProductQuantities : undefined,
       freeProductRef: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? (formFreeProductRefs[0] || formFreeProductRef || products[0]?.reference) : undefined,
       freeProductName: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') 
         ? (formFreeProductRefs.length > 1 ? `${formFreeProductRefs.length} articles offerts` : (freeProductObj?.name || formFreeProductRefs[0] || products[0]?.name)) 
@@ -2039,7 +2055,7 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
                         </label>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <span style={{ fontSize: '11px', color: '#34C759', fontWeight: 'bold', background: 'rgba(52, 199, 89, 0.15)', padding: '2px 8px', borderRadius: '12px' }}>
-                            {formFreeProductRefs.length} référence(s) cadeau(x)
+                            {formFreeProductRefs.length}/3 référence(s) cadeau(x)
                           </span>
                           {formFreeProductRefs.length > 0 && (
                             <button
@@ -2109,8 +2125,31 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
                                   </span>
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <label style={{ fontSize: '11px', color: '#8E8E93', fontWeight: 'bold' }}>Qté (ctn):</label>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      value={formFreeProductQuantities[ref] || 1}
+                                      onChange={(e) => {
+                                        const val = Math.max(1, parseInt(e.target.value, 10) || 1)
+                                        setFormFreeProductQuantities(prev => ({ ...prev, [ref]: val }))
+                                      }}
+                                      style={{
+                                        width: '52px',
+                                        padding: '3px 6px',
+                                        background: '#1C1C1E',
+                                        border: '1px solid #34C759',
+                                        borderRadius: '6px',
+                                        color: '#34C759',
+                                        fontWeight: 'bold',
+                                        fontSize: '12px',
+                                        textAlign: 'center'
+                                      }}
+                                    />
+                                  </div>
                                   <span style={{ fontSize: '11px', color: '#34C759', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
-                                    🎁 Offert à 0.00 DH TTC
+                                    🎁 Offert à 0.00 DH
                                   </span>
                                   <button
                                     type="button"
