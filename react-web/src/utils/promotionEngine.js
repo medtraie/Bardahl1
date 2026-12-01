@@ -325,12 +325,17 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
           const unitPriceVal = (t.unitPrice !== undefined && t.unitPrice !== null && t.unitPrice !== '' && !isNaN(t.unitPrice))
             ? parseFloat(t.unitPrice)
             : null
+          const tierGifts = Array.isArray(t.freeGifts) ? t.freeGifts.slice(0, 3) : []
+          const tierFreeQty = tierGifts.length > 0
+            ? tierGifts.reduce((s, g) => s + (parseInt(g.qty, 10) || 1), 0)
+            : parseInt(t.freeQuantity || 0, 10)
           return {
             ...t,
             minVal,
             maxVal,
             discountPercent: parseFloat(t.discountPercent || 0),
-            freeQuantity: parseInt(t.freeQuantity || 0, 10),
+            freeQuantity: tierFreeQty,
+            freeGifts: tierGifts,
             voucherAmount: parseFloat(t.voucherAmount || 0),
             unitPrice: unitPriceVal
           }
@@ -506,24 +511,21 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
           giftSummary = `${freeQuantity} carton(s) offert(s) de ${sourceItem.productName} (Même réf. ${sourceItem.reference})`
         }
       } else {
-        // NEW-05: Maximum 3 références cadeaux et quantité individuelle par référence
-        const rawGiftRefs = (promo.freeProductRefs && Array.isArray(promo.freeProductRefs) && promo.freeProductRefs.length > 0)
-          ? promo.freeProductRefs
-          : (promo.freeProductRef ? [promo.freeProductRef] : (promo.freeProductId ? [promo.freeProductId] : []))
-        const giftRefs = rawGiftRefs.slice(0, 3)
+        // NEW-05: Cadeaux par palier (1 à 3 références max, quantité indépendante par référence)
+        const tierGifts = (appliedTier && Array.isArray(appliedTier.freeGifts) && appliedTier.freeGifts.length > 0)
+          ? appliedTier.freeGifts.slice(0, 3)
+          : null
 
-        if (giftRefs.length > 0) {
+        if (tierGifts) {
           const summaries = []
-          giftRefs.forEach(gRef => {
-            const giftMeta = productMetaMap[gRef] || allProducts.find(p => p.reference === gRef || p.id === gRef) || {}
-            const r = giftMeta.reference || gRef
-            const n = giftMeta.name || r
-            const indQty = (promo.freeProductQuantities && promo.freeProductQuantities[gRef] !== undefined)
-              ? (parseInt(promo.freeProductQuantities[gRef], 10) || 1)
-              : (freeQuantity || 1)
+          tierGifts.forEach(g => {
+            const giftMeta = productMetaMap[g.ref] || allProducts.find(p => p.reference === g.ref || p.id === g.ref) || {}
+            const r = giftMeta.reference || g.ref
+            const n = giftMeta.name || g.name || r
+            const indQty = Math.max(1, parseInt(g.qty, 10) || 1)
             summaries.push(`${indQty} ctn ${r}`)
             freeItems.push({
-              productId: giftMeta.id || gRef,
+              productId: giftMeta.id || g.ref,
               reference: r,
               productName: n,
               qtyGratuit: indQty,
@@ -532,7 +534,36 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
               promoName: promo.name
             })
           })
-          giftSummary = `Cadeaux offerts : ${summaries.join(' + ')}`
+          giftSummary = `Cadeaux palier (${appliedTier.minVal}+) : ${summaries.join(' + ')}`
+        } else {
+          // Fallback: mode seuil unique ou anciennes promos sans freeGifts par palier
+          const rawGiftRefs = (promo.freeProductRefs && Array.isArray(promo.freeProductRefs) && promo.freeProductRefs.length > 0)
+            ? promo.freeProductRefs
+            : (promo.freeProductRef ? [promo.freeProductRef] : (promo.freeProductId ? [promo.freeProductId] : []))
+          const giftRefs = rawGiftRefs.slice(0, 3)
+
+          if (giftRefs.length > 0) {
+            const summaries = []
+            giftRefs.forEach(gRef => {
+              const giftMeta = productMetaMap[gRef] || allProducts.find(p => p.reference === gRef || p.id === gRef) || {}
+              const r = giftMeta.reference || gRef
+              const n = giftMeta.name || r
+              const indQty = (promo.freeProductQuantities && promo.freeProductQuantities[gRef] !== undefined)
+                ? (parseInt(promo.freeProductQuantities[gRef], 10) || 1)
+                : (freeQuantity || 1)
+              summaries.push(`${indQty} ctn ${r}`)
+              freeItems.push({
+                productId: giftMeta.id || gRef,
+                reference: r,
+                productName: n,
+                qtyGratuit: indQty,
+                priceTtc: 0,
+                promoId: promo.id,
+                promoName: promo.name
+              })
+            })
+            giftSummary = `Cadeaux offerts : ${summaries.join(' + ')}`
+          }
         }
       }
     }

@@ -159,6 +159,27 @@ object PromotionEngine {
         )
     )
 
+    private fun tierMin(tier: PromotionTier): Double =
+        if (tier.min > 0.0) tier.min else tier.threshold.toDouble()
+
+    private fun isTierActive(tier: PromotionTier, type: PromotionType): Boolean =
+        tier.discountPercent > 0.0 ||
+            tier.freeQuantity > 0 ||
+            tier.freeGifts.isNotEmpty() ||
+            tier.voucherAmount > 0.0 ||
+            (type == PromotionType.TYPE_5 && (tier.unitPrice ?: 0.0) > 0.0)
+
+    private fun matchTier(tiers: List<PromotionTier>, currentVal: Double): PromotionTier? {
+        if (tiers.isEmpty()) return null
+        val sorted = tiers.sortedBy { tierMin(it) }
+        val exact = sorted.firstOrNull { t ->
+            val minV = tierMin(t)
+            currentVal >= minV && (t.max == null || currentVal <= t.max)
+        }
+        if (exact != null) return exact
+        return sorted.lastOrNull { currentVal >= tierMin(it) }
+    }
+
     fun evaluatePromotions(
         items: List<OrderItem>,
         allProducts: List<Product>,
@@ -264,8 +285,8 @@ object PromotionEngine {
                 }
 
                 val minThreshold = if (chosen.tiers.isNotEmpty()) {
-                    val validTiers = chosen.tiers.filter { it.discountPercent > 0 || it.freeQuantity > 0 || it.voucherAmount > 0 || (chosen.type == PromotionType.TYPE_5 && (it.unitPrice ?: 0.0) > 0.0) }
-                    if (validTiers.isNotEmpty()) validTiers.minOf { it.threshold }.toDouble() else chosen.tiers.minOf { it.threshold }.toDouble()
+                    val validTiers = chosen.tiers.filter { isTierActive(it, chosen.type) }
+                    if (validTiers.isNotEmpty()) validTiers.minOf { tierMin(it) } else chosen.tiers.minOf { tierMin(it) }
                 } else {
                     chosen.threshold
                 }
@@ -337,9 +358,8 @@ object PromotionEngine {
                     if (promo.type == PromotionType.TYPE_4) {
                         currentVal = aggAmount
                         if (promo.tiers.isNotEmpty()) {
-                            val sortedTiers = promo.tiers.sortedByDescending { it.threshold }
-                            val matched = sortedTiers.firstOrNull { currentVal >= it.threshold }
-                            if (matched != null && (matched.discountPercent > 0 || matched.freeQuantity > 0 || matched.voucherAmount > 0)) {
+                            val matched = matchTier(promo.tiers, currentVal)
+                            if (matched != null && isTierActive(matched, promo.type)) {
                                 isEligible = true
                                 appliedTier = matched
                                 applicableIndices = distinctIndices
@@ -351,9 +371,8 @@ object PromotionEngine {
                     } else {
                         currentVal = aggCartons.toDouble()
                         if (promo.tiers.isNotEmpty()) {
-                            val sortedTiers = promo.tiers.sortedByDescending { it.threshold }
-                            val matched = sortedTiers.firstOrNull { currentVal >= it.threshold }
-                            if (matched != null && (matched.discountPercent > 0 || matched.freeQuantity > 0 || matched.voucherAmount > 0 || (promo.type == PromotionType.TYPE_5 && (matched.unitPrice ?: 0.0) > 0.0))) {
+                            val matched = matchTier(promo.tiers, currentVal)
+                            if (matched != null && isTierActive(matched, promo.type)) {
                                 isEligible = true
                                 appliedTier = matched
                                 applicableIndices = distinctIndices
@@ -387,9 +406,8 @@ object PromotionEngine {
                 if (distinctIndices.isNotEmpty()) {
                     currentVal = aggCartons.toDouble()
                     if (promo.tiers.isNotEmpty()) {
-                        val sortedTiers = promo.tiers.sortedByDescending { it.threshold }
-                        val matched = sortedTiers.firstOrNull { currentVal >= it.threshold }
-                        if (matched != null && (matched.discountPercent > 0 || matched.freeQuantity > 0 || matched.voucherAmount > 0 || (promo.type == PromotionType.TYPE_5 && (matched.unitPrice ?: 0.0) > 0.0))) {
+                        val matched = matchTier(promo.tiers, currentVal)
+                        if (matched != null && isTierActive(matched, promo.type)) {
                             isEligible = true
                             appliedTier = matched
                             applicableIndices = distinctIndices
@@ -418,7 +436,7 @@ object PromotionEngine {
                         targetKey = targetKey,
                         targetDisplay = targetDisplay,
                         currentConditionValue = currentVal,
-                        threshold = appliedTier?.threshold?.toDouble() ?: promo.threshold,
+                        threshold = appliedTier?.let { tierMin(it) } ?: promo.threshold,
                         appliedTier = appliedTier,
                         discountPercent = effDiscount,
                         freeQuantity = effFreeQty,
@@ -474,10 +492,11 @@ object PromotionEngine {
 
             // B. Free Gift items
             var giftSummary: String? = null
-            if (cp.freeQuantity > 0 && cp.promo.type == PromotionType.TYPE_2) {
+            val hasTierGifts = (cp.appliedTier?.freeGifts?.isNotEmpty() == true)
+            if (cp.promo.type == PromotionType.TYPE_2 && (cp.freeQuantity > 0 || hasTierGifts)) {
                 if (cp.promo.freeItemType == FreeItemType.SAME_PRODUCT) {
                     val srcItem = if (cp.applicableIndices.isNotEmpty()) items[cp.applicableIndices.first()] else null
-                    if (srcItem != null) {
+                    if (srcItem != null && cp.freeQuantity > 0) {
                         val upb = productMap[srcItem.productId]?.unitsPerBox ?: (if (srcItem.unitsPerBox > 0) srcItem.unitsPerBox else 12)
                         val freeUnits = cp.freeQuantity * upb
                         freeItems.add(
@@ -495,27 +514,21 @@ object PromotionEngine {
                         giftSummary = "${cp.freeQuantity} carton(s) gratuit(s) de ${srcItem.productName} ($freeUnits un.)"
                     }
                 } else {
-                    val giftRefs = if (cp.promo.freeProductRefs.isNotEmpty()) {
-                        cp.promo.freeProductRefs.take(3)
-                    } else {
-                        listOfNotNull(cp.promo.freeProductRef ?: cp.promo.freeProductId).take(3)
-                    }
-
-                    if (giftRefs.isNotEmpty()) {
+                    // NEW-05: Cadeaux spécifiques au palier atteint (max 3 références, quantité indépendante par référence)
+                    val tierGifts = cp.appliedTier?.freeGifts?.take(3) ?: emptyList()
+                    if (tierGifts.isNotEmpty()) {
                         val names = mutableListOf<String>()
-                        giftRefs.forEach { gRef ->
-                            val giftMeta = productMap[gRef] ?: allProducts.find { it.reference.equals(gRef, ignoreCase = true) || it.id == gRef || it.code.equals(gRef, ignoreCase = true) }
-                            val giftRef = giftMeta?.reference ?: gRef
-                            val giftName = giftMeta?.name ?: cp.promo.freeProductName ?: giftRef
+                        tierGifts.forEach { tg ->
+                            val giftMeta = productMap[tg.ref] ?: allProducts.find { it.reference.equals(tg.ref, ignoreCase = true) || it.id == tg.ref || it.code.equals(tg.ref, ignoreCase = true) }
+                            val giftRef = giftMeta?.reference ?: tg.ref
+                            val giftName = giftMeta?.name ?: tg.name.ifBlank { giftRef }
                             val upb = giftMeta?.unitsPerBox ?: 12
-                            val indQty = cp.promo.freeProductQuantities[gRef]
-                                ?: cp.promo.freeProductQuantities[giftRef]
-                                ?: (if (cp.freeQuantity > 0) cp.freeQuantity else 1)
+                            val indQty = maxOf(1, tg.qty)
                             val freeUnits = indQty * upb
                             names.add("${indQty} ctn de $giftName")
                             freeItems.add(
                                 OrderItem(
-                                    productId = giftMeta?.id ?: gRef,
+                                    productId = giftMeta?.id ?: tg.ref,
                                     productName = giftName,
                                     productReference = giftRef,
                                     quantity = 0,
@@ -526,7 +539,41 @@ object PromotionEngine {
                                 )
                             )
                         }
-                        giftSummary = "Cadeaux offerts : ${names.joinToString(" + ")}"
+                        giftSummary = "Cadeaux palier (${cp.threshold.toInt()}+) : ${names.joinToString(" + ")}"
+                    } else {
+                        val giftRefs = if (cp.promo.freeProductRefs.isNotEmpty()) {
+                            cp.promo.freeProductRefs.take(3)
+                        } else {
+                            listOfNotNull(cp.promo.freeProductRef ?: cp.promo.freeProductId).take(3)
+                        }
+
+                        if (giftRefs.isNotEmpty()) {
+                            val names = mutableListOf<String>()
+                            giftRefs.forEach { gRef ->
+                                val giftMeta = productMap[gRef] ?: allProducts.find { it.reference.equals(gRef, ignoreCase = true) || it.id == gRef || it.code.equals(gRef, ignoreCase = true) }
+                                val giftRef = giftMeta?.reference ?: gRef
+                                val giftName = giftMeta?.name ?: cp.promo.freeProductName ?: giftRef
+                                val upb = giftMeta?.unitsPerBox ?: 12
+                                val indQty = cp.promo.freeProductQuantities[gRef]
+                                    ?: cp.promo.freeProductQuantities[giftRef]
+                                    ?: (if (cp.freeQuantity > 0) cp.freeQuantity else 1)
+                                val freeUnits = indQty * upb
+                                names.add("${indQty} ctn de $giftName")
+                                freeItems.add(
+                                    OrderItem(
+                                        productId = giftMeta?.id ?: gRef,
+                                        productName = giftName,
+                                        productReference = giftRef,
+                                        quantity = 0,
+                                        freeQuantity = freeUnits,
+                                        unitPriceTtc = 0.0,
+                                        unitsPerBox = upb,
+                                        promoTag = "Cadeau: ${cp.promo.name}"
+                                    )
+                                )
+                            }
+                            giftSummary = "Cadeaux offerts : ${names.joinToString(" + ")}"
+                        }
                     }
                 }
             }

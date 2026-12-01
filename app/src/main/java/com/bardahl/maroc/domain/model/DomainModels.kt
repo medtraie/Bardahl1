@@ -236,12 +236,19 @@ enum class FreeItemType {
     SAME_PRODUCT, DIFFERENT_PRODUCT
 }
 
+data class TierGift(
+    val ref: String,
+    val name: String = "",
+    val qty: Int = 1
+)
+
 data class PromotionTier(
     val threshold: Int = 0,
     val min: Double = threshold.toDouble(),
     val max: Double? = null,
     val discountPercent: Double = 0.0,
     val freeQuantity: Int = 0,
+    val freeGifts: List<TierGift> = emptyList(),
     val voucherAmount: Double = 0.0,
     val unitPrice: Double? = null
 )

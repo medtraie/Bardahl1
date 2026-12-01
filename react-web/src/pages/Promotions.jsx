@@ -56,6 +56,8 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
   const [formFreeProductQuantities, setFormFreeProductQuantities] = useState({})
   const [freeProductSearchQuery, setFreeProductSearchQuery] = useState('')
   const [showFreeDropdown, setShowFreeDropdown] = useState(false)
+  const [tierGiftSearch, setTierGiftSearch] = useState({})
+  const [openTierDropdownIdx, setOpenTierDropdownIdx] = useState(null)
 
   const [formFreeQuantity, setFormFreeQuantity] = useState(1)
   const [formVoucherAmount, setFormVoucherAmount] = useState(0)
@@ -363,6 +365,52 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
     setFormFreeProductRef('')
   }
 
+  const handleAddTierGift = (tierIdx, prod) => {
+    if (!prod || !prod.reference) return
+    setTiers(prev => prev.map((t, i) => {
+      if (i !== tierIdx) return t
+      const currentGifts = Array.isArray(t.freeGifts) ? t.freeGifts : []
+      if (currentGifts.some(g => g.ref === prod.reference)) return t
+      if (currentGifts.length >= 3) {
+        alert("Maximum 3 références cadeaux autorisées par palier (Règle NEW-05).")
+        return t
+      }
+      const nextGifts = [...currentGifts, { ref: prod.reference, name: prod.name, qty: 1 }]
+      return {
+        ...t,
+        freeGifts: nextGifts,
+        freeQuantity: nextGifts.reduce((s, g) => s + (parseInt(g.qty, 10) || 1), 0)
+      }
+    }))
+    setTierGiftSearch(prev => ({ ...prev, [tierIdx]: '' }))
+    setOpenTierDropdownIdx(null)
+  }
+
+  const handleRemoveTierGift = (tierIdx, refToRemove) => {
+    setTiers(prev => prev.map((t, i) => {
+      if (i !== tierIdx) return t
+      const nextGifts = (t.freeGifts || []).filter(g => g.ref !== refToRemove)
+      return {
+        ...t,
+        freeGifts: nextGifts,
+        freeQuantity: nextGifts.reduce((s, g) => s + (parseInt(g.qty, 10) || 1), 0)
+      }
+    }))
+  }
+
+  const handleUpdateTierGiftQty = (tierIdx, refToUpdate, newQty) => {
+    const qtyVal = Math.max(1, parseInt(newQty, 10) || 1)
+    setTiers(prev => prev.map((t, i) => {
+      if (i !== tierIdx) return t
+      const nextGifts = (t.freeGifts || []).map(g => g.ref === refToUpdate ? { ...g, qty: qtyVal } : g)
+      return {
+        ...t,
+        freeGifts: nextGifts,
+        freeQuantity: nextGifts.reduce((s, g) => s + (parseInt(g.qty, 10) || 1), 0)
+      }
+    }))
+  }
+
   const handleAddTier = () => {
     setTiers(prev => {
       const last = prev[prev.length - 1]
@@ -382,6 +430,7 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
           max: '',
           discountPercent: Math.min(100, (last ? parseFloat(last.discountPercent || 0) : 0) + 5),
           freeQuantity: (last ? parseInt(last.freeQuantity || 0, 10) : 0) + 1,
+          freeGifts: [],
           voucherAmount: (last ? parseFloat(last.voucherAmount || 0) : 0),
           unitPrice: (last ? Math.max(10, (parseFloat(last.unitPrice || 0) || 200) - 20) : 200)
         }
@@ -435,10 +484,12 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
     setFormEndDate('2026-12-31')
     setFormNoEndDate(false)
     setHasTiers(true)
+    setTierGiftSearch({})
+    setOpenTierDropdownIdx(null)
     setTiers([
-      { id: 't1', min: 1, max: 9, discountPercent: 0, freeQuantity: 0, voucherAmount: 0 },
-      { id: 't2', min: 10, max: 29, discountPercent: 10, freeQuantity: 1, voucherAmount: 0 },
-      { id: 't3', min: 30, max: '', discountPercent: 15, freeQuantity: 2, voucherAmount: 0 }
+      { id: 't1', min: 1, max: 9, discountPercent: 0, freeQuantity: 0, freeGifts: [], voucherAmount: 0 },
+      { id: 't2', min: 10, max: 29, discountPercent: 10, freeQuantity: 1, freeGifts: [], voucherAmount: 0 },
+      { id: 't3', min: 30, max: '', discountPercent: 15, freeQuantity: 2, freeGifts: [], voucherAmount: 0 }
     ])
     setShowModal(true)
   }
@@ -496,23 +547,41 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
     setFormEndDate(promo.endDate || '')
     setFormNoEndDate(!promo.endDate)
 
+    setTierGiftSearch({})
+    setOpenTierDropdownIdx(null)
     if (promo.tiers && Array.isArray(promo.tiers) && promo.tiers.length > 0) {
       setHasTiers(true)
-      setTiers(promo.tiers.map((t, idx) => ({
-        id: t.id || `t_${idx + 1}`,
-        min: t.min !== undefined && t.min !== null ? t.min : (t.threshold || 0),
-        max: (t.max !== null && t.max !== undefined && t.max !== '') ? t.max : '',
-        discountPercent: t.discountPercent !== undefined ? t.discountPercent : 0,
-        freeQuantity: t.freeQuantity !== undefined ? t.freeQuantity : 0,
-        voucherAmount: t.voucherAmount !== undefined ? t.voucherAmount : 0,
-        unitPrice: t.unitPrice !== undefined && t.unitPrice !== null ? t.unitPrice : ''
-      })))
+      setTiers(promo.tiers.map((t, idx) => {
+        let loadedGifts = Array.isArray(t.freeGifts) ? t.freeGifts.slice(0, 3).map(g => ({
+          ref: g.ref,
+          name: g.name || products.find(p => p.reference === g.ref)?.name || g.ref,
+          qty: Math.max(1, parseInt(g.qty, 10) || 1)
+        })) : []
+        // Rétrocompatibilité: si l'ancienne promo avait des cadeaux globaux sans freeGifts par palier
+        if (loadedGifts.length === 0 && promo.type === 'TYPE_2' && promo.freeItemType === 'DIFFERENT_PRODUCT' && (t.freeQuantity || 0) > 0 && freeRefs.length > 0) {
+          loadedGifts = freeRefs.slice(0, 3).map(r => ({
+            ref: r,
+            name: products.find(p => p.reference === r)?.name || r,
+            qty: Math.max(1, parseInt(initFreeQuantities[r] || t.freeQuantity || 1, 10))
+          }))
+        }
+        return {
+          id: t.id || `t_${idx + 1}`,
+          min: t.min !== undefined && t.min !== null ? t.min : (t.threshold || 0),
+          max: (t.max !== null && t.max !== undefined && t.max !== '') ? t.max : '',
+          discountPercent: t.discountPercent !== undefined ? t.discountPercent : 0,
+          freeQuantity: t.freeQuantity !== undefined ? t.freeQuantity : 0,
+          freeGifts: loadedGifts,
+          voucherAmount: t.voucherAmount !== undefined ? t.voucherAmount : 0,
+          unitPrice: t.unitPrice !== undefined && t.unitPrice !== null ? t.unitPrice : ''
+        }
+      }))
     } else {
       setHasTiers(false)
       setTiers([
-        { id: 't1', min: 1, max: 9, discountPercent: 0, freeQuantity: 0, voucherAmount: 0 },
-        { id: 't2', min: 10, max: 29, discountPercent: promo.discountPercent || 10, freeQuantity: promo.freeQuantity || 1, voucherAmount: promo.voucherAmount || 0 },
-        { id: 't3', min: 30, max: '', discountPercent: (promo.discountPercent || 10) + 5, freeQuantity: (promo.freeQuantity || 1) + 1, voucherAmount: promo.voucherAmount || 0 }
+        { id: 't1', min: 1, max: 9, discountPercent: 0, freeQuantity: 0, freeGifts: [], voucherAmount: 0 },
+        { id: 't2', min: 10, max: 29, discountPercent: promo.discountPercent || 10, freeQuantity: promo.freeQuantity || 1, freeGifts: [], voucherAmount: promo.voucherAmount || 0 },
+        { id: 't3', min: 30, max: '', discountPercent: (promo.discountPercent || 10) + 5, freeQuantity: (promo.freeQuantity || 1) + 1, freeGifts: [], voucherAmount: promo.voucherAmount || 0 }
       ])
     }
     setShowModal(true)
@@ -530,9 +599,17 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
       return
     }
 
-    if (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT' && formFreeProductRefs.length === 0) {
-      alert("Veuillez sélectionner au moins un article cadeau à offrir.")
-      return
+    if (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') {
+      if (hasTiers) {
+        const hasAnyGift = tiers.some(t => Array.isArray(t.freeGifts) && t.freeGifts.length > 0)
+        if (!hasAnyGift) {
+          alert("Veuillez sélectionner au moins un article cadeau pour au moins un palier.")
+          return
+        }
+      } else if (formFreeProductRefs.length === 0) {
+        alert("Veuillez sélectionner au moins un article cadeau à offrir.")
+        return
+      }
     }
 
     if (hasTiers && !tierValidation.isValid) {
@@ -543,16 +620,54 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
     const freeProductObj = products.find(p => p.reference === formFreeProductRef)
     const firstTargetProductObj = products.find(p => p.reference === formTargetProductRefs[0])
 
-    // Cleaned tiers data with strict type isolation (§ 12, § 13, § 14, § 18.8)
-    const cleanTiers = hasTiers ? tiers.map((t, idx) => ({
-      id: t.id || `tier_${idx + 1}`,
-      min: parseFloat(t.min) || 0,
-      max: (t.max !== null && t.max !== '' && t.max !== undefined && !isNaN(t.max)) ? parseFloat(t.max) : null,
-      discountPercent: (formType === 'TYPE_1' || formType === 'TYPE_2' || formType === 'TYPE_4') ? (parseFloat(t.discountPercent) || 0) : 0,
-      freeQuantity: formType === 'TYPE_2' ? (parseInt(t.freeQuantity, 10) || 0) : 0,
-      voucherAmount: formType === 'TYPE_3' ? (parseFloat(t.voucherAmount) || 0) : 0,
-      unitPrice: formType === 'TYPE_5' ? (parseFloat(t.unitPrice) || 0) : undefined
-    })) : undefined
+    // Cleaned tiers data with strict type isolation (§ 12, § 13, § 14, § 18.8 + NEW-02 & NEW-05)
+    const cleanTiers = hasTiers ? tiers.map((t, idx) => {
+      const minVal = parseFloat(t.min) || 0
+      const tierFreeGifts = (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT' && Array.isArray(t.freeGifts))
+        ? t.freeGifts.slice(0, 3).map(g => ({
+            ref: g.ref,
+            name: g.name || products.find(p => p.reference === g.ref)?.name || g.ref,
+            qty: Math.max(1, parseInt(g.qty, 10) || 1)
+          }))
+        : []
+      const computedFreeQty = formType === 'TYPE_2'
+        ? (formFreeItemType === 'DIFFERENT_PRODUCT' && tierFreeGifts.length > 0
+            ? tierFreeGifts.reduce((s, g) => s + g.qty, 0)
+            : (parseInt(t.freeQuantity, 10) || 0))
+        : 0
+
+      return {
+        id: t.id || `tier_${idx + 1}`,
+        min: minVal,
+        threshold: minVal,
+        max: (t.max !== null && t.max !== '' && t.max !== undefined && !isNaN(t.max)) ? parseFloat(t.max) : null,
+        discountPercent: (formType === 'TYPE_1' || formType === 'TYPE_2' || formType === 'TYPE_4') ? (parseFloat(t.discountPercent) || 0) : 0,
+        freeQuantity: computedFreeQty,
+        freeGifts: tierFreeGifts,
+        voucherAmount: formType === 'TYPE_3' ? (parseFloat(t.voucherAmount) || 0) : 0,
+        unitPrice: formType === 'TYPE_5' ? (parseFloat(t.unitPrice) || 0) : undefined
+      }
+    }) : undefined
+
+    // Union of all per-tier gift refs when hasTiers is active (for backward-compatible summary display)
+    let effectiveFreeRefs = formFreeProductRefs.slice(0, 3)
+    let effectiveFreeQuantities = { ...formFreeProductQuantities }
+    if (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT' && hasTiers && cleanTiers) {
+      const unionRefs = []
+      const unionQtys = {}
+      cleanTiers.forEach(ct => {
+        (ct.freeGifts || []).forEach(g => {
+          if (!unionRefs.includes(g.ref)) {
+            unionRefs.push(g.ref)
+            unionQtys[g.ref] = g.qty
+          }
+        })
+      })
+      if (unionRefs.length > 0) {
+        effectiveFreeRefs = unionRefs.slice(0, 3)
+        effectiveFreeQuantities = unionQtys
+      }
+    }
 
     // Determine fallback threshold from first non-zero advantage tier or formThreshold
     let fallbackThreshold = parseFloat(formThreshold) || 1
@@ -562,13 +677,15 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
     let fallbackUnitPrice = parseFloat(formUnitPrice) || 0
 
     if (cleanTiers && cleanTiers.length > 0) {
-      const activeTier = cleanTiers.find(t => t.discountPercent > 0 || t.freeQuantity > 0 || t.voucherAmount > 0 || (t.unitPrice !== undefined && t.unitPrice > 0)) || cleanTiers[0]
+      const activeTier = cleanTiers.find(t => t.discountPercent > 0 || t.freeQuantity > 0 || (t.freeGifts && t.freeGifts.length > 0) || t.voucherAmount > 0 || (t.unitPrice !== undefined && t.unitPrice > 0)) || cleanTiers[0]
       fallbackThreshold = activeTier.min
       fallbackDiscount = activeTier.discountPercent
       fallbackFreeQty = activeTier.freeQuantity
       fallbackVoucher = activeTier.voucherAmount
       fallbackUnitPrice = activeTier.unitPrice || 0
     }
+
+    const firstEffectiveGiftObj = products.find(p => p.reference === effectiveFreeRefs[0]) || freeProductObj
 
     const payload = {
       name: formName.trim(),
@@ -588,13 +705,13 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
       hasTiers: hasTiers,
       tiers: cleanTiers,
       freeItemType: formType === 'TYPE_2' ? formFreeItemType : undefined,
-      freeProductRefs: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? formFreeProductRefs.slice(0, 3) : undefined,
-      freeProductQuantities: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? formFreeProductQuantities : undefined,
-      freeProductRef: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? (formFreeProductRefs[0] || formFreeProductRef || products[0]?.reference) : undefined,
+      freeProductRefs: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? effectiveFreeRefs : undefined,
+      freeProductQuantities: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? effectiveFreeQuantities : undefined,
+      freeProductRef: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? (effectiveFreeRefs[0] || formFreeProductRef || products[0]?.reference) : undefined,
       freeProductName: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') 
-        ? (formFreeProductRefs.length > 1 ? `${formFreeProductRefs.length} articles offerts` : (freeProductObj?.name || formFreeProductRefs[0] || products[0]?.name)) 
+        ? (effectiveFreeRefs.length > 1 ? `${effectiveFreeRefs.length} articles offerts` : (firstEffectiveGiftObj?.name || effectiveFreeRefs[0] || products[0]?.name)) 
         : undefined,
-      freeProductId: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? (freeProductObj?.id || formFreeProductRefs[0] || products[0]?.id) : undefined,
+      freeProductId: (formType === 'TYPE_2' && formFreeItemType === 'DIFFERENT_PRODUCT') ? (firstEffectiveGiftObj?.id || effectiveFreeRefs[0] || products[0]?.id) : undefined,
       freeQuantity: formType === 'TYPE_2' ? fallbackFreeQty : 0,
       voucherAmount: formType === 'TYPE_3' ? fallbackVoucher : 0,
       unitPrice: formType === 'TYPE_5' ? fallbackUnitPrice : undefined,
@@ -1886,15 +2003,32 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
                               )}
                               {formType === 'TYPE_2' && (
                                 <td style={{ padding: '6px 10px' }}>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="1"
-                                    value={tier.freeQuantity}
-                                    onChange={e => handleUpdateTier(idx, 'freeQuantity', e.target.value)}
-                                    className="input-field"
-                                    style={{ width: '100%', fontSize: '12px', padding: '6px 8px', color: '#34C759', fontWeight: 'bold' }}
-                                  />
+                                  {formFreeItemType === 'DIFFERENT_PRODUCT' ? (
+                                    <span style={{
+                                      display: 'inline-block',
+                                      padding: '4px 8px',
+                                      borderRadius: '6px',
+                                      fontSize: '11px',
+                                      fontWeight: '700',
+                                      background: (tier.freeGifts && tier.freeGifts.length > 0) ? 'rgba(52, 199, 89, 0.15)' : 'rgba(255, 149, 0, 0.15)',
+                                      color: (tier.freeGifts && tier.freeGifts.length > 0) ? '#34C759' : '#FF9500',
+                                      whiteSpace: 'nowrap'
+                                    }}>
+                                      {(tier.freeGifts && tier.freeGifts.length > 0)
+                                        ? `${tier.freeGifts.length} réf. (${tier.freeGifts.reduce((s, g) => s + (parseInt(g.qty, 10) || 1), 0)} ctn)`
+                                        : 'Config. ci-dessous'}
+                                    </span>
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="1"
+                                      value={tier.freeQuantity}
+                                      onChange={e => handleUpdateTier(idx, 'freeQuantity', e.target.value)}
+                                      className="input-field"
+                                      style={{ width: '100%', fontSize: '12px', padding: '6px 8px', color: '#34C759', fontWeight: 'bold' }}
+                                    />
+                                  )}
                                 </td>
                               )}
                               {formType === 'TYPE_3' && (
@@ -2047,7 +2181,174 @@ export default function Promotions({ openNewPromoTrigger } = {}) {
                     )}
                   </div>
 
-                  {formFreeItemType === 'DIFFERENT_PRODUCT' && (
+                  {formFreeItemType === 'DIFFERENT_PRODUCT' && hasTiers && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div style={{ fontSize: '11px', color: 'var(--text-secondary)', background: 'rgba(52, 199, 89, 0.08)', border: '1px solid rgba(52, 199, 89, 0.25)', padding: '8px 12px', borderRadius: '8px' }}>
+                        <strong>Règle NEW-05 :</strong> Associez à <strong>chaque palier</strong> ses propres références cadeaux (1 à 3 maximum) et leur quantité indépendante en cartons.
+                      </div>
+
+                      {tiers.map((tier, tIdx) => {
+                        const tGifts = Array.isArray(tier.freeGifts) ? tier.freeGifts : []
+                        const tSearch = tierGiftSearch[tIdx] || ''
+                        const tFiltered = products.filter(p => {
+                          if (!tSearch.trim()) return true
+                          const q = tSearch.toLowerCase()
+                          return (p.reference || '').toLowerCase().includes(q) || (p.name || '').toLowerCase().includes(q)
+                        }).slice(0, 15)
+                        const rangeLabel = (tier.max !== '' && tier.max !== null && tier.max !== undefined)
+                          ? `${tier.min} à ${tier.max} cartons`
+                          : `${tier.min} cartons et plus (∞)`
+
+                        return (
+                          <div
+                            key={tier.id || tIdx}
+                            style={{
+                              background: 'rgba(255,255,255,0.03)',
+                              border: '1px solid rgba(52, 199, 89, 0.3)',
+                              borderRadius: '10px',
+                              padding: '12px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '8px',
+                              position: 'relative'
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                              <span style={{ fontSize: '12px', fontWeight: '800', color: 'var(--bardahl-yellow)' }}>
+                                Palier N°{tIdx + 1} : {rangeLabel}
+                              </span>
+                              <span style={{ fontSize: '11px', color: '#34C759', fontWeight: 'bold', background: 'rgba(52, 199, 89, 0.15)', padding: '2px 8px', borderRadius: '12px' }}>
+                                {tGifts.length}/3 référence(s) cadeau(x)
+                              </span>
+                            </div>
+
+                            {tGifts.length === 0 ? (
+                              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                                Aucun cadeau attribué à ce palier.
+                              </div>
+                            ) : (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                {tGifts.map(g => (
+                                  <div
+                                    key={g.ref}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      padding: '6px 10px',
+                                      background: 'rgba(52, 199, 89, 0.08)',
+                                      border: '1px solid rgba(52, 199, 89, 0.3)',
+                                      borderRadius: '8px',
+                                      gap: '8px'
+                                    }}
+                                  >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: 0 }}>
+                                      <span style={{ background: '#34C759', color: '#000', fontWeight: '900', padding: '2px 6px', borderRadius: '4px', fontSize: '11px' }}>
+                                        {g.ref}
+                                      </span>
+                                      <span style={{ fontWeight: '700', color: '#FFF', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {g.name}
+                                      </span>
+                                    </div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                      <label style={{ fontSize: '11px', color: '#8E8E93', fontWeight: 'bold' }}>Qté (ctn):</label>
+                                      <input
+                                        type="number"
+                                        min="1"
+                                        value={g.qty || 1}
+                                        onChange={e => handleUpdateTierGiftQty(tIdx, g.ref, e.target.value)}
+                                        style={{
+                                          width: '52px',
+                                          padding: '3px 6px',
+                                          background: '#1C1C1E',
+                                          border: '1px solid #34C759',
+                                          borderRadius: '6px',
+                                          color: '#34C759',
+                                          fontWeight: 'bold',
+                                          fontSize: '12px',
+                                          textAlign: 'center'
+                                        }}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveTierGift(tIdx, g.ref)}
+                                        style={{ background: 'none', border: 'none', color: '#FF453A', fontWeight: '900', fontSize: '16px', cursor: 'pointer', lineHeight: 1 }}
+                                        title="Retirer ce cadeau du palier"
+                                      >
+                                        &times;
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {tGifts.length < 3 && (
+                              <div style={{ position: 'relative' }}>
+                                <input
+                                  type="text"
+                                  className="input-field"
+                                  placeholder={`+ Ajouter un produit cadeau au palier N°${tIdx + 1} (réf. ou nom)...`}
+                                  value={tSearch}
+                                  onFocus={() => setOpenTierDropdownIdx(tIdx)}
+                                  onChange={e => {
+                                    setTierGiftSearch(prev => ({ ...prev, [tIdx]: e.target.value }))
+                                    setOpenTierDropdownIdx(tIdx)
+                                  }}
+                                  style={{ width: '100%', fontSize: '12px', padding: '7px 10px' }}
+                                />
+                                {openTierDropdownIdx === tIdx && tFiltered.length > 0 && (
+                                  <div style={{
+                                    position: 'absolute',
+                                    top: '100%',
+                                    left: 0,
+                                    right: 0,
+                                    zIndex: 40,
+                                    background: '#14171C',
+                                    border: '1px solid rgba(52, 199, 89, 0.4)',
+                                    borderRadius: '8px',
+                                    maxHeight: '190px',
+                                    overflowY: 'auto',
+                                    marginTop: '4px',
+                                    boxShadow: '0 8px 24px rgba(0,0,0,0.5)'
+                                  }}>
+                                    {tFiltered.map(p => {
+                                      const alreadyAdded = tGifts.some(g => g.ref === p.reference)
+                                      return (
+                                        <div
+                                          key={p.id || p.reference}
+                                          onClick={() => !alreadyAdded && handleAddTierGift(tIdx, p)}
+                                          style={{
+                                            padding: '8px 10px',
+                                            cursor: alreadyAdded ? 'default' : 'pointer',
+                                            borderBottom: '1px solid rgba(255,255,255,0.05)',
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            opacity: alreadyAdded ? 0.5 : 1,
+                                            fontSize: '12px'
+                                          }}
+                                        >
+                                          <span>
+                                            <strong style={{ color: '#34C759' }}>[{p.reference}]</strong> {p.name}
+                                          </span>
+                                          <span style={{ fontSize: '11px', color: '#34C759', fontWeight: 'bold' }}>
+                                            {alreadyAdded ? 'Ajouté' : '+ Ajouter'}
+                                          </span>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {formFreeItemType === 'DIFFERENT_PRODUCT' && !hasTiers && (
                     <div className="free-product-picker-container" style={{ position: 'relative' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
                         <label style={{ fontSize: '11px', fontWeight: '800', color: 'var(--text-secondary)' }}>

@@ -441,7 +441,7 @@ export async function dbGetPromotions() {
         targetProductRef: targetProductRefs[0] || row.target_product_ref || '',
         targetProductRefs: targetProductRefs.length > 0 ? targetProductRefs : (row.target_product_ref ? [row.target_product_ref] : []),
         targetProductName: row.target_product_name,
-        threshold: parseFloat(row.threshold) || 10,
+        threshold: (row.threshold !== null && row.threshold !== undefined && !isNaN(row.threshold)) ? parseFloat(row.threshold) : 1,
         discountPercent: parseFloat(row.discount_percent) || 0,
         freeItemType: row.free_item_type || 'SAME_PRODUCT',
         freeProductId: row.free_product_id,

@@ -817,13 +817,45 @@ class SupabaseService(
                     if (tiersArr != null) {
                         for (t in 0 until tiersArr.length()) {
                             val tObj = tiersArr.getJSONObject(t)
+                            // NEW-02: Web sauvegarde "min" sans forcément "threshold". On lit "min" en priorité !
+                            val parsedMin = if (tObj.has("min") && !tObj.isNull("min")) tObj.optDouble("min", Double.NaN) else Double.NaN
+                            val parsedTh = if (tObj.has("threshold") && !tObj.isNull("threshold")) tObj.optInt("threshold", -1) else -1
+                            val finalMin = when {
+                                !parsedMin.isNaN() -> parsedMin
+                                parsedTh >= 0 -> parsedTh.toDouble()
+                                else -> 1.0
+                            }
+                            val finalThreshold = if (parsedTh >= 0) parsedTh else finalMin.toInt()
+
+                            // NEW-05: Lecture des cadeaux attribués à ce palier (max 3 références)
+                            val tierGifts = mutableListOf<TierGift>()
+                            val fgArr = tObj.optJSONArray("freeGifts")
+                            if (fgArr != null) {
+                                for (gIdx in 0 until minOf(3, fgArr.length())) {
+                                    val gObj = fgArr.optJSONObject(gIdx) ?: continue
+                                    val gRef = gObj.optString("ref", "").trim()
+                                    if (gRef.isNotBlank()) {
+                                        tierGifts.add(
+                                            TierGift(
+                                                ref = gRef,
+                                                name = gObj.optString("name", gRef),
+                                                qty = maxOf(1, gObj.optInt("qty", 1))
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            val rawTierFreeQty = tObj.optInt("freeQuantity", tObj.optInt("free_quantity", 0))
+                            val effectiveTierFreeQty = if (tierGifts.isNotEmpty()) tierGifts.sumOf { it.qty } else rawTierFreeQty
+
                             tiersList.add(
                                 PromotionTier(
-                                    threshold = tObj.optInt("threshold", 10),
-                                    min = tObj.optDouble("min", tObj.optDouble("threshold", 10.0)),
+                                    threshold = finalThreshold,
+                                    min = finalMin,
                                     max = if (tObj.has("max") && !tObj.isNull("max")) tObj.optDouble("max") else null,
                                     discountPercent = tObj.optDouble("discountPercent", tObj.optDouble("discount_percent", 0.0)),
-                                    freeQuantity = tObj.optInt("freeQuantity", tObj.optInt("free_quantity", 0)),
+                                    freeQuantity = effectiveTierFreeQty,
+                                    freeGifts = tierGifts,
                                     voucherAmount = tObj.optDouble("voucherAmount", tObj.optDouble("voucher_amount", 0.0)),
                                     unitPrice = if (tObj.has("unitPrice") && !tObj.isNull("unitPrice")) tObj.optDouble("unitPrice") else if (tObj.has("unit_price") && !tObj.isNull("unit_price")) tObj.optDouble("unit_price") else null
                                 )
