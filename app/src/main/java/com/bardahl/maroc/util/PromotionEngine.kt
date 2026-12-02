@@ -448,24 +448,52 @@ object PromotionEngine {
             }
         }
 
-        // Non-Cumul & Conflicts (Section 10 & 16)
-        val groupedByTarget = candidates.groupBy { it.targetKey }
+        // Non-Cumul & Conflicts (Section 10 & 16 + PROMO-MOB-01)
+        // Regrouper aussi les promotions concurrentes qui ciblent le même article (ex: une promo Famille + une promo Produit sur la réf 1032)
         val conflicts = mutableListOf<PromotionConflict>()
         val retained = mutableListOf<CandidatePromo>()
 
-        groupedByTarget.forEach { (targetKey, group) ->
+        fun promoScore(cp: CandidatePromo): Double =
+            cp.discountPercent + (cp.freeQuantity * 5.0) + (cp.voucherAmount / 20.0) +
+                (if (cp.promo.type == PromotionType.TYPE_5 && (cp.unitPrice ?: 0.0) > 0.0) 15.0 else 0.0)
+
+        // Construire des composantes connexes de promotions qui partagent un targetKey OU au moins un indice produit
+        val visited = BooleanArray(candidates.size)
+        for (i in candidates.indices) {
+            if (visited[i]) continue
+            val group = mutableListOf<CandidatePromo>()
+            val queue = ArrayDeque<Int>()
+            queue.add(i)
+            visited[i] = true
+            while (queue.isNotEmpty()) {
+                val curIdx = queue.removeFirst()
+                val cur = candidates[curIdx]
+                group.add(cur)
+                for (j in candidates.indices) {
+                    if (visited[j]) continue
+                    val other = candidates[j]
+                    val sharesTarget = cur.targetKey == other.targetKey
+                    val sharesItem = cur.applicableIndices.any { it in other.applicableIndices }
+                    if (sharesTarget || sharesItem) {
+                        visited[j] = true
+                        queue.add(j)
+                    }
+                }
+            }
+
             if (group.size == 1) {
                 retained.add(group.first())
             } else {
-                // Conflict
-                conflicts.add(PromotionConflict(targetKey, group.first().targetDisplay, group))
-                val chosenId = selectedChoices[targetKey]
+                val conflictKey = group.map { it.targetKey }.distinct().sorted().joinToString("|")
+                val conflictDisplay = group.map { it.targetDisplay }.distinct().joinToString(" / ")
+                conflicts.add(PromotionConflict(conflictKey, conflictDisplay, group))
+                val chosenId = group.firstNotNullOfOrNull { selectedChoices[it.targetKey] } ?: selectedChoices[conflictKey]
                 val chosen = group.firstOrNull { it.promo.id == chosenId }
                 if (chosen != null) {
                     retained.add(chosen)
                 } else {
-                    // Pick the highest advantage by default
-                    val sorted = group.sortedByDescending { it.discountPercent + (it.freeQuantity * 5) }
+                    // Sélectionner uniquement la meilleure offre (non cumulée)
+                    val sorted = group.sortedByDescending { promoScore(it) }
                     retained.add(sorted.first())
                 }
             }
@@ -485,8 +513,6 @@ object PromotionEngine {
                 cp.applicableIndices.forEach { idx ->
                     val cur = lineDiscounts[idx] ?: 0.0
                     lineDiscounts[idx] = maxOf(cur, cp.discountPercent)
-                    val item = items[idx]
-                    totalDiscountFromPromos += (item.unitPriceTtc * item.quantity) * (cp.discountPercent / 100.0)
                 }
             }
 
@@ -594,7 +620,6 @@ object PromotionEngine {
                         val discPct = (unitDiff / item.unitPriceTtc) * 100.0
                         val cur = lineDiscounts[idx] ?: 0.0
                         lineDiscounts[idx] = maxOf(cur, discPct)
-                        totalDiscountFromPromos += unitDiff * item.quantity
                     }
                 }
                 giftSummary = "Prix dégressif appliqué : %.2f DH TTC / un.".format(newPrice)
@@ -620,6 +645,17 @@ object PromotionEngine {
                     unitPrice = cp.unitPrice
                 )
             )
+        }
+
+        // Calculer le montant total des remises promo sans doublon à partir de lineDiscounts / appliedUnitPrices
+        lineDiscounts.forEach { (idx, pct) ->
+            val item = items.getOrNull(idx) ?: return@forEach
+            val degPrice = appliedUnitPrices[idx]
+            totalDiscountFromPromos += if (degPrice != null && item.unitPriceTtc > degPrice) {
+                (item.unitPriceTtc - degPrice) * item.quantity
+            } else {
+                (item.unitPriceTtc * item.quantity) * (pct / 100.0)
+            }
         }
 
         return PromotionResult(

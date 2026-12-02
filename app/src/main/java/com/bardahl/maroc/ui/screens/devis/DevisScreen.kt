@@ -933,6 +933,10 @@ fun CreateDevisDialog(
     var itemIndexToEditRemise by remember { mutableStateOf<Int?>(null) }
     var tempRemiseInput by remember { mutableStateOf("") }
     var commercialPromoChoices by remember { mutableStateOf(mapOf<String, String>()) }
+    // PROMO-ALL-02: Sélecteur manuel de produit filtré par famille
+    var familyPromoSelectedProduct by remember { mutableStateOf<Product?>(null) }
+    var familyPromoDropdownExpanded by remember { mutableStateOf(false) }
+    var familyPromoCartonsInput by remember { mutableStateOf("1") }
 
     val filteredProducts = products.distinctBy {
         it.reference.trim().uppercase().ifEmpty { it.code.trim().uppercase() }.ifEmpty { it.id }
@@ -976,40 +980,41 @@ fun CreateDevisDialog(
     val totalHt = totalTtc / 1.20
     val totalTva = totalTtc - totalHt
 
+    val isProductInPromoFamily: (Product, Promotion) -> Boolean = { prod, promo ->
+        if (promo.targetType != PromoTargetType.FAMILY) false
+        else {
+            val famList = com.bardahl.maroc.util.PromotionEngine.getTargetFamilyList(promo)
+                .map { com.bardahl.maroc.util.PromotionEngine.normalizeFamily(it) }
+                .filter { it.isNotBlank() }
+            val prodFam = com.bardahl.maroc.util.PromotionEngine.normalizeFamily(prod.categoryId)
+            famList.any { it == prodFam }
+        }
+    }
+
     val applyPromotionToDevis: (Promotion) -> Unit = { promo ->
-        // 1. Locate the target product in catalog (multi-refs, normalized family & keywords)
-        val targetProduct = (if (promo.targetType == PromoTargetType.PRODUCT) {
-            products.find { p ->
-                p.id == promo.targetProductId ||
-                p.reference == promo.targetProductRef ||
-                (promo.targetProductRefs.isNotEmpty() && promo.targetProductRefs.any { r -> r.equals(p.reference, ignoreCase = true) || r.equals(p.code, ignoreCase = true) || r.equals(p.id, ignoreCase = true) }) ||
-                (promo.targetProductRef != null && p.code.equals(promo.targetProductRef, ignoreCase = true)) ||
-                (promo.targetProductName != null && p.name.contains(promo.targetProductName!!, ignoreCase = true)) ||
-                (promo.targetProductRef != null && p.name.contains(promo.targetProductRef!!, ignoreCase = true))
-            }
+        familyPromoSelectedProduct = null
+        // PROMO-ALL-02: Pour une promotion liée à une famille, ne sélectionner aucun produit automatiquement
+        if (promo.targetType == PromoTargetType.FAMILY) {
+            val defaultCtns = if (promo.tiers.isNotEmpty()) {
+                val valid = promo.tiers.filter { it.discountPercent > 0 || it.freeQuantity > 0 || it.freeGifts.isNotEmpty() || it.voucherAmount > 0 }
+                val t = valid.firstOrNull() ?: promo.tiers.first()
+                (if (t.min > 0.0) t.min else t.threshold.toDouble()).toInt().coerceAtLeast(1)
+            } else promo.threshold.toInt().coerceAtLeast(1)
+            familyPromoCartonsInput = if (promo.type == PromotionType.TYPE_4) "1" else defaultCtns.toString()
         } else {
-            val targetFam = com.bardahl.maroc.util.PromotionEngine.normalizeFamily(promo.targetFamily)
-            val existingItem = selectedProductsList.find { item ->
-                val meta = products.find { it.id == item.productId || it.reference == item.productReference }
-                com.bardahl.maroc.util.PromotionEngine.normalizeFamily(meta?.categoryId) == targetFam
-            }
-            if (existingItem != null) {
-                products.find { it.id == existingItem.productId || it.reference == existingItem.productReference }
-            } else {
-                products.find { p ->
-                    com.bardahl.maroc.util.PromotionEngine.normalizeFamily(p.categoryId) == targetFam ||
-                    p.name.contains(targetFam, ignoreCase = true) ||
-                    (p.categoryId != null && p.categoryId.contains(targetFam, ignoreCase = true))
-                }
-            }
-        }) ?: products.find { p ->
+        // 1. Locate the target product in catalog (PRODUCT promos uniquement)
+        val targetProduct = products.find { p ->
+            p.id == promo.targetProductId ||
+            p.reference == promo.targetProductRef ||
+            (promo.targetProductRefs.isNotEmpty() && promo.targetProductRefs.any { r -> r.equals(p.reference, ignoreCase = true) || r.equals(p.code, ignoreCase = true) || r.equals(p.id, ignoreCase = true) }) ||
+            (promo.targetProductRef != null && p.code.equals(promo.targetProductRef, ignoreCase = true)) ||
+            (promo.targetProductName != null && p.name.contains(promo.targetProductName!!, ignoreCase = true)) ||
+            (promo.targetProductRef != null && p.name.contains(promo.targetProductRef!!, ignoreCase = true))
+        } ?: products.find { p ->
             (promo.targetProductRefs.isNotEmpty() && promo.targetProductRefs.any { r -> r.equals(p.reference, ignoreCase = true) || r.equals(p.code, ignoreCase = true) }) ||
             promo.name.contains(p.name, ignoreCase = true) ||
-            (p.reference.isNotBlank() && promo.name.contains(p.reference, ignoreCase = true)) ||
-            (promo.name.contains("ADDITIF", ignoreCase = true) && (p.name.contains("ADDITIF", ignoreCase = true) || p.name.contains("TRAITEMENT", ignoreCase = true) || com.bardahl.maroc.util.PromotionEngine.normalizeFamily(p.categoryId) == "ADDITIFS")) ||
-            (promo.name.contains("HUILE", ignoreCase = true) && (p.name.contains("HUILE", ignoreCase = true) || com.bardahl.maroc.util.PromotionEngine.normalizeFamily(p.categoryId) == "LUB_AUTO")) ||
-            (promo.name.contains("GRAISSE", ignoreCase = true) && (p.name.contains("GRAISSE", ignoreCase = true) || com.bardahl.maroc.util.PromotionEngine.normalizeFamily(p.categoryId) == "IND_GRAISSES"))
-        } ?: products.firstOrNull()
+            (p.reference.isNotBlank() && promo.name.contains(p.reference, ignoreCase = true))
+        }
 
         if (targetProduct != null) {
             val upb = if (targetProduct.unitsPerBox > 0) targetProduct.unitsPerBox else 12
@@ -1077,6 +1082,7 @@ fun CreateDevisDialog(
                 )
                 selectedProductsList = selectedProductsList + newItem
             }
+        }
         }
     }
 
@@ -1835,7 +1841,11 @@ fun CreateDevisDialog(
 
                                     Spacer(modifier = Modifier.height(6.dp))
 
-                                    // Row 4: Remise % et Total ligne TTC (NEW-01: Saisie manuelle de remise commerciale)
+                                    // Row 4: Remise % et Total ligne TTC (NEW-01 + PROMO-MOB-01: refléter la remise promo auto si aucune remise manuelle)
+                                    val autoPromoDiscount = promoAnalysis.lineDiscounts[idx] ?: 0.0
+                                    val effectiveDiscountPct = if (item.discountPercentage > 0.0) item.discountPercentage else autoPromoDiscount
+                                    val effectiveLineTotalTtc = (item.unitPriceTtc * item.quantity) * (1.0 - effectiveDiscountPct / 100.0)
+                                    val isAutoPromoDiscount = item.discountPercentage == 0.0 && autoPromoDiscount > 0.0
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1845,8 +1855,22 @@ fun CreateDevisDialog(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(if (item.discountPercentage > 0) Color(0xFF007AFF).copy(alpha = 0.2f) else Color(0xFF222834))
-                                                .border(1.dp, if (item.discountPercentage > 0) Color(0xFF007AFF) else BardahlCardBorder, RoundedCornerShape(6.dp))
+                                                .background(
+                                                    when {
+                                                        item.discountPercentage > 0 -> Color(0xFF007AFF).copy(alpha = 0.2f)
+                                                        isAutoPromoDiscount -> StatusDelivered.copy(alpha = 0.18f)
+                                                        else -> Color(0xFF222834)
+                                                    }
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    when {
+                                                        item.discountPercentage > 0 -> Color(0xFF007AFF)
+                                                        isAutoPromoDiscount -> StatusDelivered
+                                                        else -> BardahlCardBorder
+                                                    },
+                                                    RoundedCornerShape(6.dp)
+                                                )
                                                 .clickable {
                                                     itemIndexToEditRemise = idx
                                                     tempRemiseInput = if (item.discountPercentage > 0.0) {
@@ -1856,18 +1880,36 @@ fun CreateDevisDialog(
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Icon(Icons.Default.Edit, contentDescription = null, tint = if (item.discountPercentage > 0.0) Color(0xFF007AFF) else TextSecondaryDark, modifier = Modifier.size(10.dp))
+                                                Icon(
+                                                    Icons.Default.Edit,
+                                                    contentDescription = null,
+                                                    tint = when {
+                                                        item.discountPercentage > 0.0 -> Color(0xFF007AFF)
+                                                        isAutoPromoDiscount -> StatusDelivered
+                                                        else -> TextSecondaryDark
+                                                    },
+                                                    modifier = Modifier.size(10.dp)
+                                                )
+                                                val pctLabel = if (effectiveDiscountPct % 1.0 == 0.0) effectiveDiscountPct.toInt().toString() else String.format(java.util.Locale.US, "%.1f", effectiveDiscountPct)
                                                 Text(
-                                                    text = if (item.discountPercentage > 0.0) "-${item.discountPercentage.toInt()}%" else "Remise %",
+                                                    text = when {
+                                                        item.discountPercentage > 0.0 -> "-$pctLabel%"
+                                                        isAutoPromoDiscount -> "-$pctLabel% (Auto)"
+                                                        else -> "Remise %"
+                                                    },
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (item.discountPercentage > 0.0) Color(0xFF007AFF) else TextSecondaryDark
+                                                    color = when {
+                                                        item.discountPercentage > 0.0 -> Color(0xFF007AFF)
+                                                        isAutoPromoDiscount -> StatusDelivered
+                                                        else -> TextSecondaryDark
+                                                    }
                                                 )
                                             }
                                         }
 
                                         Text(
-                                            text = String.format(java.util.Locale.US, "%.2f DH TTC", item.totalTtc),
+                                            text = String.format(java.util.Locale.US, "%.2f DH TTC", effectiveLineTotalTtc),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Black,
                                             color = BardahlYellow
@@ -2028,6 +2070,133 @@ fun CreateDevisDialog(
                             }
                         }
 
+                        // PROMO-ALL-02: Sélecteur manuel de produit filtré par famille lorsqu'une promotion Famille est sélectionnée
+                        if (selectedPromoObj != null && selectedPromoObj.targetType == PromoTargetType.FAMILY) {
+                            val familyProducts = products.filter { isProductInPromoFamily(it, selectedPromoObj) }
+                            val famList = com.bardahl.maroc.util.PromotionEngine.getTargetFamilyList(selectedPromoObj)
+                            val famLabel = if (famList.isNotEmpty()) famList.joinToString(", ") else (selectedPromoObj.targetFamily ?: "Famille")
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(BardahlYellow.copy(alpha = 0.08f))
+                                    .border(1.dp, BardahlYellow.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .padding(10.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "🏷️ Choisir un produit de la famille ($famLabel) — ${familyProducts.size} réf.",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BardahlYellow
+                                    )
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        OutlinedButton(
+                                            onClick = { familyPromoDropdownExpanded = true },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = ButtonDefaults.outlinedButtonColors(containerColor = DarkSurface, contentColor = TextPrimaryDark),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, BardahlCardBorder),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = familyPromoSelectedProduct?.let { "[${it.reference}] ${it.name}" } ?: "-- Sélectionner un produit de la famille --",
+                                                    fontSize = 11.sp,
+                                                    color = if (familyPromoSelectedProduct != null) Color.White else TextSecondaryDark,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = BardahlYellow)
+                                            }
+                                        }
+                                        DropdownMenu(
+                                            expanded = familyPromoDropdownExpanded,
+                                            onDismissRequest = { familyPromoDropdownExpanded = false },
+                                            modifier = Modifier.background(DarkSurface).heightIn(max = 260.dp)
+                                        ) {
+                                            if (familyProducts.isEmpty()) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Aucun produit trouvé dans cette famille", fontSize = 11.sp, color = TextSecondaryDark) },
+                                                    onClick = { familyPromoDropdownExpanded = false }
+                                                )
+                                            } else {
+                                                familyProducts.forEach { fp ->
+                                                    DropdownMenuItem(
+                                                        text = { Text("[${fp.reference}] ${fp.name} (${fp.unitPriceTtc} DH)", fontSize = 11.sp, color = TextPrimaryDark) },
+                                                        onClick = {
+                                                            familyPromoSelectedProduct = fp
+                                                            familyPromoDropdownExpanded = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = familyPromoCartonsInput,
+                                            onValueChange = { familyPromoCartonsInput = it.filter { ch -> ch.isDigit() } },
+                                            label = { Text("Cartons", fontSize = 10.sp) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = BardahlYellow,
+                                                unfocusedBorderColor = BardahlCardBorder,
+                                                focusedTextColor = TextPrimaryDark,
+                                                unfocusedTextColor = TextPrimaryDark
+                                            )
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val chosen = familyPromoSelectedProduct
+                                                if (chosen == null) {
+                                                    Toast.makeText(context, "Veuillez sélectionner un produit de la famille.", Toast.LENGTH_SHORT).show()
+                                                } else if (!isProductInPromoFamily(chosen, selectedPromoObj)) {
+                                                    Toast.makeText(context, "Refusé : ce produit n'appartient pas à la famille de la promotion.", Toast.LENGTH_LONG).show()
+                                                } else {
+                                                    val upb = if (chosen.unitsPerBox > 0) chosen.unitsPerBox else 12
+                                                    val ctns = (familyPromoCartonsInput.toIntOrNull() ?: 1).coerceAtLeast(1)
+                                                    val addUnits = ctns * upb
+                                                    val existingIdx = selectedProductsList.indexOfFirst { it.productId == chosen.id || it.productReference == chosen.reference }
+                                                    selectedProductsList = if (existingIdx >= 0) {
+                                                        selectedProductsList.mapIndexed { idx, itm ->
+                                                            if (idx == existingIdx) itm.copy(quantity = itm.quantity + addUnits, promoTag = selectedPromoObj.name) else itm
+                                                        }
+                                                    } else {
+                                                        selectedProductsList + OrderItem(
+                                                            productId = chosen.id,
+                                                            productName = chosen.name,
+                                                            productReference = chosen.reference,
+                                                            quantity = addUnits,
+                                                            unitPriceTtc = chosen.unitPriceTtc,
+                                                            unitsPerBox = upb,
+                                                            promoTag = selectedPromoObj.name
+                                                        )
+                                                    }
+                                                    familyPromoSelectedProduct = null
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = BardahlYellow, contentColor = BardahlBlack),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text("+ Ajouter", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Full validation status card for specifically chosen promotion
                         if (promoAnalysis.selectedPromoStatus != null) {
                             val status = promoAnalysis.selectedPromoStatus
@@ -2079,7 +2248,7 @@ fun CreateDevisDialog(
                                         color = TextPrimaryDark
                                     )
 
-                                    if (!status.isReached) {
+                                    if (!status.isReached && status.promo.targetType != PromoTargetType.FAMILY) {
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Button(
                                             onClick = { applyPromotionToDevis(status.promo) },

@@ -61,6 +61,9 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
   const [selectedProducts, setSelectedProducts] = useState([])
   const [selectedPromoId, setSelectedPromoId] = useState('AUTO')
   const [commercialPromoChoices, setCommercialPromoChoices] = useState({})
+  const [familyPickerProductId, setFamilyPickerProductId] = useState('')
+  const [familyPickerCartons, setFamilyPickerCartons] = useState(1)
+  const [familyPickerError, setFamilyPickerError] = useState('')
   const [customBatchRemise, setCustomBatchRemise] = useState('')
   const [productSearchQuery, setProductSearchQuery] = useState('')
   const [selectedProductCategoryFilter, setSelectedProductCategoryFilter] = useState('ALL')
@@ -315,10 +318,29 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
     }
   }
 
-  // Handle promotion selection: auto-populates products & applies discounts identical to Orders / Bon de Commande
+  // PROMO-ALL-02: Vérifier l'appartenance d'un produit à la/aux famille(s) d'une promotion
+  const getPromoTargetFamilyCodes = (promo) => {
+    if (!promo || promo.targetType !== 'FAMILY') return []
+    const rawList = (promo.targetFamilies && Array.isArray(promo.targetFamilies) && promo.targetFamilies.length > 0)
+      ? promo.targetFamilies
+      : (promo.targetFamily ? String(promo.targetFamily).split(',').map(s => s.trim()).filter(Boolean) : [])
+    return rawList.map(f => getFamilyInfo(f, activeFamilies).code)
+  }
+
+  const isProductInPromoFamily = (prod, promo) => {
+    if (!prod || !promo || promo.targetType !== 'FAMILY') return false
+    const allowedCodes = getPromoTargetFamilyCodes(promo)
+    if (allowedCodes.length === 0) return false
+    const pFam = getFamilyInfo(prod.category || prod.categoryId || '', activeFamilies)
+    return allowedCodes.includes(pFam.code)
+  }
+
+  // Handle promotion selection: auto-populates products for PRODUCT promos; for FAMILY promos, lets commercial choose (PROMO-ALL-02)
   const handleSelectPromotion = (promoId) => {
     setSelectedPromoId(promoId)
     setCommercialPromoChoices({})
+    setFamilyPickerProductId('')
+    setFamilyPickerError('')
 
     if (promoId === 'NONE') {
       setSelectedProducts(prev => prev.map(p => ({ ...p, remise: 0, remisePercent: '' })))
@@ -333,7 +355,19 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
     const promo = promotions.find(p => p.id === promoId)
     if (!promo) return
 
-    // 1. Locate the target product in catalog
+    // PROMO-ALL-02: Ne jamais présélectionner ni ajouter automatiquement un produit pour une promotion liée à une famille
+    if (promo.targetType === 'FAMILY') {
+      let defaultCtns = parseInt(promo.threshold || 1, 10) || 1
+      if (promo.tiers && Array.isArray(promo.tiers) && promo.tiers.length > 0) {
+        const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || (t.freeGifts && t.freeGifts.length > 0) || parseFloat(t.voucherAmount || 0) > 0))
+        const targetTier = validTiers.length > 0 ? validTiers[0] : promo.tiers[0]
+        defaultCtns = Math.max(1, parseInt(targetTier.min !== undefined ? targetTier.min : (targetTier.threshold || 1), 10) || 1)
+      }
+      setFamilyPickerCartons(promo.type === 'TYPE_4' ? 1 : defaultCtns)
+      return
+    }
+
+    // 1. Locate the target product in catalog (PRODUCT promos uniquement)
     let targetProduct = null
     if (promo.targetType === 'PRODUCT') {
       const targetRefs = (promo.targetProductRefs && Array.isArray(promo.targetProductRefs) && promo.targetProductRefs.length > 0)
@@ -346,22 +380,6 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
         (promo.targetProductRef && p.name && p.name.toLowerCase().includes(promo.targetProductRef.toLowerCase())) ||
         (promo.targetProductName && p.name && p.name.toLowerCase().includes(promo.targetProductName.toLowerCase()))
       )
-    } else if (promo.targetType === 'FAMILY') {
-      const targetFamInfo = getFamilyInfo(promo.targetFamily, activeFamilies)
-      // Check if user already has an item from this family in the cart
-      const existingFamilyItem = selectedProducts.find(item => {
-        const itemFam = getFamilyInfo(item.category, activeFamilies)
-        return itemFam.code === targetFamInfo.code
-      })
-      if (existingFamilyItem) {
-        targetProduct = products.find(p => p.id === existingFamilyItem.productId || p.reference === existingFamilyItem.reference)
-      }
-      if (!targetProduct) {
-        targetProduct = products.find(p => {
-          const pFam = getFamilyInfo(p.category || p.categoryId || '', activeFamilies)
-          return pFam.code === targetFamInfo.code
-        })
-      }
     }
 
     // Fallback: search in promo name or description
@@ -373,8 +391,8 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
       )
     }
 
-    if (!targetProduct && products.length > 0) {
-      targetProduct = products[0]
+    if (!targetProduct && promo.targetType === 'PRODUCT' && products.length > 0) {
+      // Fallback only for PRODUCT promos if name/ref matched partially
     }
 
     // 2. Required quantity in UNITS
@@ -453,6 +471,55 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
         }
       })
     }
+  }
+
+  // PROMO-ALL-02: Ajout manuel contrôlé d'un produit appartenant à la famille liée à la promotion
+  const handleAddFamilyPromoProduct = () => {
+    setFamilyPickerError('')
+    const promo = promotions.find(p => p.id === selectedPromoId)
+    if (!promo || promo.targetType !== 'FAMILY') return
+    if (!familyPickerProductId) {
+      setFamilyPickerError('Veuillez sélectionner un produit de la famille ci-dessus.')
+      return
+    }
+    const chosenProd = products.find(p => p.id === familyPickerProductId || p.reference === familyPickerProductId)
+    if (!chosenProd || !isProductInPromoFamily(chosenProd, promo)) {
+      setFamilyPickerError("Refusé : ce produit n'appartient pas à la famille liée à la promotion sélectionnée.")
+      return
+    }
+    const upb = parseInt(chosenProd.unitsPerBox || chosenProd.unitsPerCarton || getProductUnitsPerCarton(chosenProd) || 1, 10) || 1
+    const ctns = Math.max(1, parseInt(familyPickerCartons, 10) || 1)
+    const addUnits = ctns * upb
+    setSelectedProducts(prev => {
+      const existingIdx = prev.findIndex(item => item.productId === chosenProd.id || item.reference === chosenProd.reference)
+      if (existingIdx >= 0) {
+        return prev.map((item, idx) => idx === existingIdx ? {
+          ...item,
+          qty: (item.qty || 0) + addUnits,
+          cartons: Math.ceil(((item.qty || 0) + addUnits) / upb),
+          promoTag: promo.name
+        } : item)
+      }
+      return [...prev, {
+        productId: chosenProd.id,
+        reference: chosenProd.reference || chosenProd.code || 'REF',
+        code: chosenProd.code || chosenProd.reference,
+        productName: chosenProd.name,
+        category: chosenProd.category || chosenProd.categoryId || 'FA0015',
+        packaging: chosenProd.packaging || '',
+        unitsPerBox: upb,
+        unitsPerCarton: upb,
+        cartons: ctns,
+        priceTtc: parseFloat(chosenProd.unitPriceTtc || chosenProd.priceTtc || 0),
+        qty: addUnits,
+        qtyGratuit: 0,
+        manualGratuit: 0,
+        remise: 0,
+        remisePercent: '',
+        promoTag: promo.name
+      }]
+    })
+    setFamilyPickerProductId('')
   }
 
   // Real-time Promotions Evaluation
@@ -2260,6 +2327,79 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
                   </select>
                 </div>
 
+                {/* PROMO-ALL-02: Sélecteur manuel filtré par famille lorsqu'une promotion Famille est sélectionnée */}
+                {(() => {
+                  const chosenFamilyPromo = (selectedPromoId !== 'AUTO' && selectedPromoId !== 'NONE')
+                    ? promotions.find(p => p.id === selectedPromoId && p.targetType === 'FAMILY')
+                    : null
+                  if (!chosenFamilyPromo) return null
+                  const familyProducts = products.filter(p => isProductInPromoFamily(p, chosenFamilyPromo))
+                  const famLabel = (chosenFamilyPromo.targetFamilies && chosenFamilyPromo.targetFamilies.length > 0)
+                    ? chosenFamilyPromo.targetFamilies.join(', ')
+                    : (chosenFamilyPromo.targetFamily || 'Famille ciblée')
+                  return (
+                    <div style={{
+                      padding: '12px 14px',
+                      borderRadius: '10px',
+                      background: 'rgba(255, 208, 0, 0.06)',
+                      border: '1px solid rgba(255, 208, 0, 0.35)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px'
+                    }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: '800', color: 'var(--bardahl-yellow)' }}>
+                          🏷️ Choisir un produit de la famille ({famLabel}) :
+                        </span>
+                        <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                          {familyProducts.length} référence(s) éligible(s)
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <select
+                          value={familyPickerProductId}
+                          onChange={e => {
+                            setFamilyPickerProductId(e.target.value)
+                            setFamilyPickerError('')
+                          }}
+                          className="input-field"
+                          style={{ flex: '1 1 240px', fontSize: '12px', padding: '8px 10px' }}
+                        >
+                          <option value="">-- Sélectionner un produit de la famille --</option>
+                          {familyProducts.map(fp => (
+                            <option key={fp.id || fp.reference} value={fp.id || fp.reference}>
+                              [{fp.reference}] {fp.name} ({parseFloat(fp.unitPriceTtc || fp.priceTtc || 0).toFixed(2)} DH)
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          min="1"
+                          value={familyPickerCartons}
+                          onChange={e => setFamilyPickerCartons(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                          className="input-field"
+                          style={{ width: '80px', fontSize: '12px', padding: '8px 10px', textAlign: 'center' }}
+                          title="Nombre de cartons"
+                        />
+                        <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>ctn(s)</span>
+                        <button
+                          type="button"
+                          onClick={handleAddFamilyPromoProduct}
+                          className="btn-primary"
+                          style={{ padding: '8px 14px', fontSize: '12px', fontWeight: '800' }}
+                        >
+                          + Ajouter
+                        </button>
+                      </div>
+                      {familyPickerError && (
+                        <div style={{ fontSize: '11px', color: '#FF453A', fontWeight: '700' }}>
+                          {familyPickerError}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
+
                 {/* Status Feedback Display for Chosen Mode */}
                 {selectedPromoId === 'NONE' ? (
                   <div style={{ padding: '10px 14px', background: 'rgba(255, 255, 255, 0.03)', borderRadius: '8px', border: '1px solid var(--border-card)', fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -2338,7 +2478,7 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
                         )}
                       </p>
 
-                      {!promoAnalysis.selectedPromoStatus.isReached && (
+                      {!promoAnalysis.selectedPromoStatus.isReached && promoAnalysis.selectedPromoStatus.promo?.targetType !== 'FAMILY' && (
                         <div style={{ marginTop: '10px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                           <button
                             type="button"
