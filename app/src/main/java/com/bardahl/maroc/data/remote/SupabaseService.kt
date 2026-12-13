@@ -42,9 +42,48 @@ class SupabaseService(
         return conn
     }
 
+    /**
+     * PROMO-ALL-02 / PROMO-MOB-01 : chargement des familles administrables (table product_families,
+     * repli sur categories) — même source que dbGetProductFamilies() côté Web.
+     */
+    suspend fun fetchProductFamilies(): List<ProductFamilyInfo> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<ProductFamilyInfo>()
+        try {
+            val conn = getConnection("product_families?select=*&order=sort_order.asc")
+            if (conn.responseCode == 200) {
+                val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val code = o.optStringOrNull("code") ?: continue
+                    result.add(ProductFamilyInfo(code, o.optStringOrNull("label") ?: o.optStringOrNull("name") ?: code, o.optStringOrNull("icon") ?: "🏷️", o.optStringOrNull("id") ?: ""))
+                }
+            }
+        } catch (e: Exception) { e.printStackTrace() }
+        if (result.isEmpty()) {
+            try {
+                val conn = getConnection("categories?select=*&order=created_at.asc")
+                if (conn.responseCode == 200) {
+                    val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val code = o.optStringOrNull("code") ?: continue
+                        result.add(ProductFamilyInfo(code, o.optStringOrNull("name") ?: code, o.optStringOrNull("icon_name") ?: "🏷️", o.optStringOrNull("id") ?: ""))
+                    }
+                }
+            } catch (e: Exception) { e.printStackTrace() }
+        }
+        if (result.isNotEmpty()) BardahlFamilies.setActive(result)
+        return@withContext result
+    }
+
     suspend fun fetchProducts(): List<Product> = withContext(Dispatchers.IO) {
         try {
-            val conn = getConnection("products?select=*&limit=1000")
+            try { fetchProductFamilies() } catch (_: Exception) {}
+            // Jointure catégorie (identique Web : specs.category || specs.family || category.code || category.name || category_id)
+            var conn = getConnection("products?select=*,category:categories(*)&limit=1000")
+            if (conn.responseCode != 200) {
+                conn = getConnection("products?select=*&limit=1000")
+            }
             if (conn.responseCode == 200) {
                 val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
                 val jsonArray = JSONArray(jsonStr)
@@ -68,7 +107,8 @@ class SupabaseService(
                     val legacyCat = if (!obj.isNull("category_id")) obj.optString("category_id", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } else null
                     val specsFam = specsObj?.optString("category", "")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                         ?: specsObj?.optString("family", "")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                    val finalFamily = specsFam ?: legacyCat ?: "FA0015"
+                    val joinedCat = obj.optJSONObject("category")?.let { c -> c.optStringOrNull("code") ?: c.optStringOrNull("name") }
+                    val finalFamily = specsFam ?: joinedCat ?: legacyCat ?: "FA0015"
 
                     val cleanViscosity = if (!obj.isNull("viscosity")) obj.optString("viscosity", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } else null
                     val cleanVolume = if (!obj.isNull("volume")) obj.optString("volume", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) } else null
@@ -502,6 +542,7 @@ class SupabaseService(
                     var parsedExpedition = "Transport Bardahl"
                     var parsedRemarque = ""
                     var parsedPromoNote = ""
+                    var parsedSelectedPromoId = "AUTO"
                     var parsedRemisePercent = 0.0
                     var parsedRemiseMontant = 0.0
                     var parsedVoucherDiscount = 0.0
@@ -516,6 +557,7 @@ class SupabaseService(
                             parsedExpedition = obsJson.optString("modeExpedition", "Transport Bardahl")
                             parsedRemarque = obsJson.optString("remarque", "")
                             parsedPromoNote = obsJson.optString("promoNote", "")
+                            parsedSelectedPromoId = obsJson.optString("selectedPromoId", "AUTO").ifBlank { "AUTO" }
                             parsedRemisePercent = obsJson.optDouble("remisePercent", 0.0)
                             parsedRemiseMontant = obsJson.optDouble("remiseMontant", 0.0)
                             parsedVoucherDiscount = obsJson.optDouble("voucherDiscount", 0.0)
@@ -535,6 +577,9 @@ class SupabaseService(
                                             quantity = itemObj.optInt("qty", itemObj.optInt("quantity", 1)),
                                             freeQuantity = itemObj.optInt("qtyGratuit", itemObj.optInt("freeQuantity", 0)),
                                             unitPriceTtc = itemObj.optDouble("priceTtc", itemObj.optDouble("unitPriceTtc", 0.0)),
+                                            discountPercentage = itemObj.optDouble("discountPercentage", itemObj.optDouble("remise", 0.0)),
+                                            unitsPerBox = itemObj.optInt("unitsPerBox", itemObj.optInt("unitsPerCarton", 12)),
+                                            isPriceModified = itemObj.optBoolean("isPriceModified", false),
                                             promoTag = itemObj.optString("promoTag", "")
                                         )
                                     )
@@ -606,6 +651,7 @@ class SupabaseService(
                             modeExpedition = parsedExpedition,
                             remarque = parsedRemarque,
                             promoNote = parsedPromoNote,
+                            selectedPromoId = parsedSelectedPromoId,
                             remisePercent = parsedRemisePercent,
                             remiseMontant = parsedRemiseMontant,
                             voucherDiscount = parsedVoucherDiscount,
@@ -666,6 +712,9 @@ class SupabaseService(
                     put("qty", item.quantity)
                     put("qtyGratuit", item.freeQuantity)
                     put("priceTtc", item.unitPriceTtc)
+                    put("discountPercentage", item.discountPercentage)
+                    put("unitsPerBox", item.unitsPerBox)
+                    put("isPriceModified", item.isPriceModified)
                     put("promoTag", item.promoTag)
                 }
                 itemsJsonArr.put(itemObj)
@@ -678,6 +727,7 @@ class SupabaseService(
                 put("modeExpedition", order.modeExpedition)
                 put("remarque", order.remarque)
                 put("promoNote", order.promoNote)
+                put("selectedPromoId", order.selectedPromoId)
                 put("remisePercent", order.remisePercent)
                 put("remiseMontant", order.remiseMontant)
                 put("voucherDiscount", order.voucherDiscount)
@@ -742,6 +792,9 @@ class SupabaseService(
                     put("qty", item.quantity)
                     put("qtyGratuit", item.freeQuantity)
                     put("priceTtc", item.unitPriceTtc)
+                    put("discountPercentage", item.discountPercentage)
+                    put("unitsPerBox", item.unitsPerBox)
+                    put("isPriceModified", item.isPriceModified)
                     put("promoTag", item.promoTag)
                 }
                 itemsJsonArr.put(itemObj)
@@ -754,6 +807,7 @@ class SupabaseService(
                 put("modeExpedition", order.modeExpedition)
                 put("remarque", order.remarque)
                 put("promoNote", order.promoNote)
+                put("selectedPromoId", order.selectedPromoId)
                 put("remisePercent", order.remisePercent)
                 put("remiseMontant", order.remiseMontant)
                 put("voucherDiscount", order.voucherDiscount)
@@ -790,6 +844,7 @@ class SupabaseService(
 
     suspend fun fetchPromotions(): List<Promotion> = withContext(Dispatchers.IO) {
         val list = mutableListOf<Promotion>()
+        try { fetchProductFamilies() } catch (_: Exception) {}
         try {
             val conn = getConnection("promotions?select=*&is_active=eq.true&order=created_at.desc")
             if (conn.responseCode == 200) {
@@ -852,7 +907,7 @@ class SupabaseService(
                                 PromotionTier(
                                     threshold = finalThreshold,
                                     min = finalMin,
-                                    max = if (tObj.has("max") && !tObj.isNull("max")) tObj.optDouble("max") else null,
+                                    max = if (tObj.has("max") && !tObj.isNull("max")) tObj.optDouble("max", Double.NaN).takeIf { !it.isNaN() && !it.isInfinite() } else null,
                                     discountPercent = tObj.optDouble("discountPercent", tObj.optDouble("discount_percent", 0.0)),
                                     freeQuantity = effectiveTierFreeQty,
                                     freeGifts = tierGifts,
@@ -909,27 +964,28 @@ class SupabaseService(
                             description = obj.optString("description", ""),
                             type = pType,
                             targetType = tTargetType,
-                            targetFamily = obj.optString("target_family", null),
+                            targetFamily = obj.optStringOrNull("target_family"),
                             targetFamilies = parsedTargetFams,
-                            targetProductId = obj.optString("target_product_id", null),
-                            targetProductRef = if (parsedTargetRefs.isNotEmpty()) parsedTargetRefs.first() else obj.optString("target_product_ref", null),
+                            targetProductId = obj.optStringOrNull("target_product_id"),
+                            targetProductRef = if (parsedTargetRefs.isNotEmpty()) parsedTargetRefs.first() else obj.optStringOrNull("target_product_ref"),
                             targetProductRefs = parsedTargetRefs,
-                            targetProductName = obj.optString("target_product_name", null),
+                            targetProductName = obj.optStringOrNull("target_product_name"),
                             threshold = promoThreshold,
                             discountPercent = obj.optDouble("discount_percent", 0.0),
                             freeItemType = fFreeItemType,
-                            freeProductId = obj.optString("free_product_id", null),
-                            freeProductRef = if (parsedFreeRefs.isNotEmpty()) parsedFreeRefs.first() else obj.optString("free_product_ref", null),
+                            freeProductId = obj.optStringOrNull("free_product_id"),
+                            freeProductRef = if (parsedFreeRefs.isNotEmpty()) parsedFreeRefs.first() else obj.optStringOrNull("free_product_ref"),
                             freeProductRefs = parsedFreeRefs,
                             freeProductQuantities = parsedFreeQuantities,
-                            freeProductName = obj.optString("free_product_name", null),
+                            freeProductName = obj.optStringOrNull("free_product_name"),
                             freeQuantity = obj.optInt("free_quantity", 0),
                             tiers = tiersList,
                             voucherAmount = obj.optDouble("voucher_amount", 0.0),
                             unitPrice = if (obj.has("unit_price") && !obj.isNull("unit_price")) obj.optDouble("unit_price") else if (obj.has("unitPrice") && !obj.isNull("unitPrice")) obj.optDouble("unitPrice") else null,
                             isActive = obj.optBoolean("is_active", true),
-                            startDate = obj.optString("start_date", "2026-01-01"),
-                            endDate = obj.optString("end_date", "2026-12-31")
+                            // PROMO-MOB-01 : une date vide (sans date de fin) ne doit jamais expirer la promotion (identique Web)
+                            startDate = if (obj.isNull("start_date")) "" else obj.optString("start_date", ""),
+                            endDate = if (obj.isNull("end_date")) "" else obj.optString("end_date", "")
                         )
                     )
                 }
@@ -1111,6 +1167,7 @@ class SupabaseService(
                             modeExpedition = details.optString("modeExpedition", "Transport Bardahl"),
                             remarque = details.optString("remarque", ""),
                             promoNote = details.optString("promoNote", "").takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
+                            selectedPromoId = details.optString("selectedPromoId", "AUTO").ifBlank { "AUTO" },
                             remisePercent = details.optDouble("remisePercent", 0.0),
                             remiseMontant = details.optDouble("remiseMontant", 0.0),
                             voucherDiscount = details.optDouble("voucherDiscount", 0.0),
@@ -1182,6 +1239,7 @@ class SupabaseService(
             put("modeExpedition", devis.modeExpedition)
             put("remarque", devis.remarque)
             if (!devis.promoNote.isNullOrBlank()) put("promoNote", devis.promoNote)
+            put("selectedPromoId", devis.selectedPromoId)
             put("remisePercent", devis.remisePercent)
             put("remiseMontant", devis.remiseMontant)
             put("voucherDiscount", devis.voucherDiscount)
@@ -1291,4 +1349,11 @@ class SupabaseService(
             return@withContext false
         }
     }
+}
+
+/** Lecture d'une chaîne JSON en traitant JSON null / "null" / vide comme absent (évite la valeur "null" d'Android). */
+internal fun JSONObject.optStringOrNull(key: String): String? {
+    if (!has(key) || isNull(key)) return null
+    val v = optString(key, "").trim()
+    return if (v.isEmpty() || v.equals("null", ignoreCase = true)) null else v
 }

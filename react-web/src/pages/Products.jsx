@@ -60,9 +60,14 @@ export default function Products() {
       category: p.category || activeFamilies[0]?.code || 'FA0015',
       packaging: p.packaging || `Carton de ${detectedUnits}`,
       unitsPerBox: String(detectedUnits),
-      priceTtc: p.priceTtc || '',
-      stock: p.stock || '100'
+      priceTtc: p.priceTtc !== undefined && p.priceTtc !== null ? p.priceTtc : '',
+      stock: (p.stock !== undefined && p.stock !== null && !Number.isNaN(Number(p.stock))) ? String(p.stock) : '0'
     })
+  }
+
+  const parseNonNegativeStock = (val) => {
+    const parsed = parseInt(val, 10)
+    return Number.isNaN(parsed) ? 0 : Math.max(0, parsed)
   }
 
   const handleAddSubmit = async (e) => {
@@ -73,7 +78,7 @@ export default function Products() {
     await addProduct({
       ...formData,
       priceTtc: parseFloat(formData.priceTtc) || 0,
-      stock: parseInt(formData.stock, 10) || 100,
+      stock: parseNonNegativeStock(formData.stock),
       unitsPerBox: parsedUnits,
       packaging: cleanPackaging
     })
@@ -91,7 +96,7 @@ export default function Products() {
       ...editingProduct,
       ...formData,
       priceTtc: parseFloat(formData.priceTtc) || 0,
-      stock: parseInt(formData.stock, 10) || 100,
+      stock: parseNonNegativeStock(formData.stock),
       unitsPerBox: parsedUnits,
       packaging: cleanPackaging
     })

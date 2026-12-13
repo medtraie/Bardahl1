@@ -13,13 +13,21 @@ data class CandidatePromo(
     val freeQuantity: Int,
     val voucherAmount: Double,
     val unitPrice: Double? = null,
-    val applicableIndices: List<Int>
+    val applicableIndices: List<Int>,
+    /** Lignes cadeaux (0,00 DH) prévues par le palier atteint. */
+    val giftItems: List<OrderItem> = emptyList(),
+    val giftSummary: String? = null,
+    /** Valeur totale de l'avantage client en DH TTC (remise + cadeaux + bon) : sert au choix de la meilleure offre. */
+    val offerValue: Double = 0.0
 )
 
 data class PromotionConflict(
     val targetKey: String,
     val targetDisplay: String,
-    val options: List<CandidatePromo>
+    /** Options triées de la plus avantageuse à la moins avantageuse. */
+    val options: List<CandidatePromo>,
+    /** Promotion effectivement retenue (choix du commercial ou meilleure offre automatique). */
+    val chosenPromoId: String? = null
 )
 
 data class SelectedPromoStatus(
@@ -44,27 +52,66 @@ data class PromotionResult(
     val selectedPromoStatus: SelectedPromoStatus? = null
 )
 
+/**
+ * Moteur promotionnel Bardahl Maroc — version mobile.
+ *
+ * PROMO-MOB-01 (rapport du 02/12/2026) : ce moteur applique exactement les mêmes règles que
+ * react-web/src/utils/promotionEngine.js :
+ *  - rattachement produit ↔ famille par code famille exact (BardahlFamilies.resolve = getFamilyInfo Web) ;
+ *  - paliers : tranche [min ; max], sinon palier le plus élevé atteint ;
+ *  - non-cumul : les promotions qui portent sur un même article (ou une même cible) sont mises en concurrence
+ *    et seule la meilleure offre (valeur totale en DH TTC : remise + cadeaux + bon) est retenue ;
+ *  - l'offre retenue est appliquée intégralement (remise % ET tous les cadeaux du palier).
+ */
 object PromotionEngine {
 
     fun getTargetFamilyList(promo: Promotion): List<String> {
-        if (promo.targetFamilies.isNotEmpty()) return promo.targetFamilies
+        if (promo.targetFamilies.isNotEmpty()) return promo.targetFamilies.map { it.trim() }.filter { it.isNotEmpty() && !it.equals("null", true) }
         val raw = promo.targetFamily ?: return emptyList()
-        return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() && !it.equals("null", true) }
     }
 
-    fun normalizeFamily(raw: String?): String {
-        if (raw.isNullOrBlank()) return "AUTRES"
-        val u = raw.uppercase().trim()
-        return when {
-            u.contains("FA0012") || u.contains("A0000000-0000-0000-0000-000000000002") || u.contains("GRAISSE") || u.contains("IND_GRAISSE") || (u.contains("IND") && !u.contains("AEROSOL")) -> "IND_GRAISSES"
-            u.contains("FA0014") || u.contains("FA0015") || u.contains("FA0016") || u.contains("1FC40C43-AB74-41BC-919E-2268B742CB9A") || u.contains("ADDITIF") || u.contains("TRAITEMENT") || u.contains("SUMOLUB") -> "ADDITIFS"
-            u.contains("FA0027") || u.contains("FA0028") || u.contains("FA0029") || u.contains("A0000000-0000-0000-0000-000000000001") || u.contains("LUB_AUTO") || u.contains("HUILE") || u.contains("AUTO") || u.contains("LUBRIFIANT") -> "LUB_AUTO"
-            u.contains("FA0020") || u.contains("A0000000-0000-0000-0000-000000000003") || u.contains("IND_AEROSOL") || u.contains("AEROSOL") || u.contains("NETTOYANT") || u.contains("DEGRIPPANT") -> "IND_AEROSOLS"
-            u.contains("FA0021") || u.contains("A0000000-0000-0000-0000-000000000005") || u.contains("A0000000-0000-0000-0000-000000000006") || u.contains("FLUIDE") || u.contains("LR") || u.contains("REFROIDISSEMENT") -> "FLUIDES_LR"
-            u.contains("98A08F5A-C31B-496D-AD6B-44FD676B38AE") || u.contains("MOTO") -> "LUBRIFIANTS_MOTO"
-            u.contains("397C5A02-FA1A-49F8-A05A-757AFAA00D01") || u.contains("LAVE") -> "LAVE_GLACE"
-            else -> u
+    /** Code famille canonique (FA00xx ou code dynamique) — identique à getFamilyInfo(...).code côté Web. */
+    fun normalizeFamily(raw: String?): String = BardahlFamilies.resolve(raw).code.uppercase()
+
+    /** Un code/libellé de catégorie produit appartient-il à l'une des familles ciblées ? (comparaison exacte) */
+    fun categoryMatchesFamilies(categoryRaw: String?, targetFamilies: List<String>): Boolean {
+        if (targetFamilies.isEmpty()) return false
+        val itemInfo = BardahlFamilies.resolve(categoryRaw)
+        val itemRawU = (categoryRaw ?: "").trim().uppercase()
+        return targetFamilies.any { tf ->
+            val tInfo = BardahlFamilies.resolve(tf)
+            tInfo.code.equals(itemInfo.code, ignoreCase = true) ||
+                (itemRawU.isNotEmpty() && tf.trim().uppercase() == itemRawU) ||
+                tInfo.label.equals(itemInfo.label, ignoreCase = true)
         }
+    }
+
+    /** PROMO-ALL-02 : contrôle d'appartenance d'un produit à la famille liée à une promotion. */
+    fun productBelongsToPromoFamily(product: Product?, promo: Promotion?): Boolean {
+        if (product == null || promo == null || promo.targetType != PromoTargetType.FAMILY) return false
+        return categoryMatchesFamilies(product.categoryId, getTargetFamilyList(promo))
+    }
+
+    /** Liste des produits sélectionnables pour une promotion Famille (aucune présélection). */
+    fun productsForFamilyPromo(products: List<Product>, promo: Promotion?): List<Product> =
+        products.filter { it.isActive && productBelongsToPromoFamily(it, promo) }
+            .distinctBy { it.reference.trim().uppercase().ifEmpty { it.id } }
+            .sortedBy { it.reference }
+
+    private fun targetRefsOf(promo: Promotion): List<String> {
+        val refs = if (promo.targetProductRefs.isNotEmpty()) promo.targetProductRefs
+        else listOfNotNull(promo.targetProductRef, promo.targetProductId)
+        return refs.map { it.trim() }.filter { it.isNotBlank() && !it.equals("null", true) }.distinct()
+    }
+
+    private fun isPromoActiveToday(promo: Promotion, today: String): Boolean {
+        if (!promo.isActive) return false
+        val start = promo.startDate.trim().take(10)
+        val end = promo.endDate.trim().take(10)
+        if (start.length == 10 && !start.equals("null", true) && start > today) return false
+        if (end.length == 10 && !end.equals("null", true) && end < today) return false
+        return true
     }
 
     val defaultPromotions: List<Promotion> = listOf(
@@ -160,7 +207,10 @@ object PromotionEngine {
     )
 
     private fun tierMin(tier: PromotionTier): Double =
-        if (tier.min > 0.0) tier.min else tier.threshold.toDouble()
+        if (tier.min > 0.0 && !tier.min.isNaN()) tier.min else tier.threshold.toDouble()
+
+    private fun tierMax(tier: PromotionTier): Double? =
+        tier.max?.takeIf { !it.isNaN() && !it.isInfinite() }
 
     private fun isTierActive(tier: PromotionTier, type: PromotionType): Boolean =
         tier.discountPercent > 0.0 ||
@@ -169,15 +219,17 @@ object PromotionEngine {
             tier.voucherAmount > 0.0 ||
             (type == PromotionType.TYPE_5 && (tier.unitPrice ?: 0.0) > 0.0)
 
+    /** Même règle que le Web : tranche exacte [min ; max], sinon palier le plus élevé si la valeur le dépasse. */
     private fun matchTier(tiers: List<PromotionTier>, currentVal: Double): PromotionTier? {
         if (tiers.isEmpty()) return null
         val sorted = tiers.sortedBy { tierMin(it) }
         val exact = sorted.firstOrNull { t ->
-            val minV = tierMin(t)
-            currentVal >= minV && (t.max == null || currentVal <= t.max)
+            val mx = tierMax(t)
+            currentVal >= tierMin(t) && (mx == null || currentVal <= mx)
         }
         if (exact != null) return exact
-        return sorted.lastOrNull { currentVal >= tierMin(it) }
+        val highest = sorted.last()
+        return if (currentVal >= tierMin(highest)) highest else null
     }
 
     fun evaluatePromotions(
@@ -185,452 +237,260 @@ object PromotionEngine {
         allProducts: List<Product>,
         promotions: List<Promotion> = defaultPromotions,
         selectedChoices: Map<String, String> = emptyMap(),
-        selectedPromoId: String? = "AUTO"
+        selectedPromoId: String? = "AUTO",
+        today: String = java.time.LocalDate.now().toString()
     ): PromotionResult {
         if (items.isEmpty() || promotions.isEmpty() || selectedPromoId == "NONE") return PromotionResult()
 
-        // Index products by ID, Ref, Code
+        // Index produits par id / référence / code
         val productMap = mutableMapOf<String, Product>()
         allProducts.forEach { p ->
-            productMap[p.id] = p
-            productMap[p.reference] = p
-            productMap[p.code] = p
+            if (p.id.isNotBlank()) productMap[p.id] = p
+            if (p.reference.isNotBlank()) productMap[p.reference] = p
+            if (p.code.isNotBlank()) productMap[p.code] = p
         }
 
-        // Aggregate by Family and by Product
-        data class ItemStat(var totalCartons: Int = 0, var totalAmountTtc: Double = 0.0, val indices: MutableList<Int> = mutableListOf())
-        val familyStats = mutableMapOf<String, ItemStat>()
-        val productStats = mutableMapOf<String, ItemStat>()
-
-        items.forEachIndexed { idx, item ->
-            val qty = item.quantity
-            val lineTotal = item.unitPriceTtc * qty
-            val meta = productMap[item.productId] ?: productMap[item.productReference]
-            val upb = meta?.unitsPerBox ?: (if (item.unitsPerBox > 0) item.unitsPerBox else 12)
-            val eligibleCartons = qty / upb
-            val rawFamily = (meta?.categoryId ?: "AUTRES").uppercase()
-            val normFamily = normalizeFamily(rawFamily)
-
-            val fKeys = setOf(rawFamily, normFamily).filter { it.isNotBlank() }
-            fKeys.forEach { fKey ->
-                val fStat = familyStats.getOrPut(fKey) { ItemStat() }
-                fStat.totalCartons += eligibleCartons
-                fStat.totalAmountTtc += lineTotal
-                fStat.indices.add(idx)
-            }
-
-            val pKey = item.productId.ifEmpty { item.productReference }
-            val pStat = productStats.getOrPut(pKey) { ItemStat() }
-            pStat.totalCartons += eligibleCartons
-            pStat.totalAmountTtc += lineTotal
-            pStat.indices.add(idx)
-
-            if (item.productReference.isNotEmpty() && item.productReference != pKey) {
-                val refStat = productStats.getOrPut(item.productReference) { ItemStat() }
-                refStat.totalCartons += eligibleCartons
-                refStat.totalAmountTtc += lineTotal
-                refStat.indices.add(idx)
+        fun metaOf(itm: OrderItem): Product? = productMap[itm.productId] ?: productMap[itm.productReference]
+        fun upbOf(itm: OrderItem): Int {
+            val m = metaOf(itm)?.unitsPerBox ?: 0
+            return when {
+                m > 0 -> m
+                itm.unitsPerBox > 0 -> itm.unitsPerBox
+                else -> 1
             }
         }
+        fun cartonsOf(itm: OrderItem): Int = itm.quantity / upbOf(itm)
+        fun categoryOf(itm: OrderItem): String? = metaOf(itm)?.categoryId
 
-        // Calculate selected promo status if a specific promo is chosen
+        fun familyIndices(promo: Promotion): List<Int> {
+            val famList = getTargetFamilyList(promo)
+            return items.indices.filter { categoryMatchesFamilies(categoryOf(items[it]), famList) }
+        }
+        fun productIndices(promo: Promotion): List<Int> {
+            val refs = targetRefsOf(promo).map { it.lowercase() }
+            if (refs.isEmpty()) return emptyList()
+            return items.indices.filter { idx ->
+                val itm = items[idx]
+                val meta = metaOf(itm)
+                val keys = listOfNotNull(itm.productId, itm.productReference, meta?.id, meta?.reference, meta?.code)
+                    .map { it.trim().lowercase() }.filter { it.isNotBlank() }
+                refs.any { it in keys }
+            }
+        }
+        fun conditionValue(promo: Promotion, idxs: List<Int>): Double =
+            if (promo.type == PromotionType.TYPE_4) idxs.sumOf { items[it].unitPriceTtc * items[it].quantity }
+            else idxs.sumOf { cartonsOf(items[it]) }.toDouble()
+
+        // Statut de l'offre choisie manuellement
         var selectedPromoStatus: SelectedPromoStatus? = null
         if (!selectedPromoId.isNullOrBlank() && selectedPromoId != "AUTO") {
             val chosen = promotions.find { it.id == selectedPromoId }
             if (chosen != null) {
-                val currentVal = if (chosen.targetType == PromoTargetType.FAMILY) {
-                    val famList = getTargetFamilyList(chosen).map { it.trim().lowercase() }
-                    var sumCartons = 0
-                    var sumAmount = 0.0
-                    items.forEach { itm ->
-                        val meta = productMap[itm.productId] ?: productMap[itm.productReference]
-                        val cat = meta?.categoryId ?: "FA0015"
-                        val famObj = BardahlFamilies.resolve(cat)
-                        val itemFamTokens = listOf(
-                            cat.lowercase(),
-                            famObj.code.lowercase(),
-                            famObj.label.lowercase(),
-                            normalizeFamily(cat).lowercase(),
-                            normalizeFamily(famObj.label).lowercase()
-                        )
-                        val isFamMatch = famList.any { tf ->
-                            val ntf = normalizeFamily(tf).lowercase()
-                            itemFamTokens.any { tok -> tok == tf || tok == ntf || tok.contains(tf) || tf.contains(tok) }
-                        }
-                        if (isFamMatch) {
-                            val upb = meta?.unitsPerBox ?: (if (itm.unitsPerBox > 0) itm.unitsPerBox else 12)
-                            sumCartons += itm.quantity / upb
-                            sumAmount += itm.unitPriceTtc * itm.quantity
-                        }
-                    }
-                    if (chosen.type == PromotionType.TYPE_4) sumAmount else sumCartons.toDouble()
-                } else {
-                    val targetRefs = (chosen.targetProductRefs + listOfNotNull(chosen.targetProductRef, chosen.targetProductId))
-                        .map { it.trim().lowercase() }
-                        .filter { it.isNotBlank() }
-                    var sumCartons = 0
-                    items.forEach { itm ->
-                        val meta = productMap[itm.productId] ?: productMap[itm.productReference]
-                        val itemKeys = listOfNotNull(itm.productId, itm.productReference, meta?.id, meta?.reference, meta?.code)
-                            .map { it.trim().lowercase() }
-                        val matchesRef = targetRefs.any { it in itemKeys }
-                        val matchesName = !chosen.targetProductName.isNullOrBlank() && 
-                            (itm.productName.contains(chosen.targetProductName!!, ignoreCase = true) || (meta != null && meta.name.contains(chosen.targetProductName!!, ignoreCase = true)))
-                        if (matchesRef || matchesName) {
-                            val upb = meta?.unitsPerBox ?: (if (itm.unitsPerBox > 0) itm.unitsPerBox else 12)
-                            sumCartons += itm.quantity / upb
-                        }
-                    }
-                    sumCartons.toDouble()
-                }
-
+                val idxs = if (chosen.targetType == PromoTargetType.FAMILY) familyIndices(chosen) else productIndices(chosen)
+                val currentVal = conditionValue(chosen, idxs)
                 val minThreshold = if (chosen.tiers.isNotEmpty()) {
                     val validTiers = chosen.tiers.filter { isTierActive(it, chosen.type) }
                     if (validTiers.isNotEmpty()) validTiers.minOf { tierMin(it) } else chosen.tiers.minOf { tierMin(it) }
-                } else {
-                    chosen.threshold
-                }
-
-                val isReached = currentVal >= minThreshold
-                val missingVal = maxOf(0.0, minThreshold - currentVal)
-                val unitLabel = if (chosen.type == PromotionType.TYPE_4) "DH TTC" else "carton(s)"
+                } else chosen.threshold
                 val famList = getTargetFamilyList(chosen)
                 val targetLabel = if (chosen.targetType == PromoTargetType.FAMILY) {
-                    if (famList.size > 1) "les gammes ${famList.joinToString(", ")}" else "la gamme ${famList.firstOrNull() ?: chosen.targetFamily ?: ""}"
-                } else (chosen.targetProductName ?: chosen.targetProductRef ?: "ce produit")
-
+                    if (famList.size > 1) "les familles ${famList.joinToString(", ")}" else "la famille ${famList.firstOrNull() ?: chosen.targetFamily ?: ""}"
+                } else {
+                    val refs = targetRefsOf(chosen)
+                    if (refs.size > 1) "${refs.size} réf. Bardahl" else (chosen.targetProductName?.takeIf { it.isNotBlank() && !it.equals("null", true) } ?: refs.firstOrNull() ?: "ce produit")
+                }
                 selectedPromoStatus = SelectedPromoStatus(
                     promo = chosen,
-                    isReached = isReached,
+                    isReached = currentVal >= minThreshold,
                     currentValue = currentVal,
                     threshold = minThreshold,
-                    missingValue = missingVal,
-                    unitLabel = unitLabel,
+                    missingValue = maxOf(0.0, minThreshold - currentVal),
+                    unitLabel = if (chosen.type == PromotionType.TYPE_4) "DH TTC" else "carton(s)",
                     targetLabel = targetLabel
                 )
             }
         }
 
-        // Find candidate eligible promotions
-        val candidates = mutableListOf<CandidatePromo>()
-        val activePromos = promotions.filter { it.isActive }
+        // Promotions candidates
+        val activePromos = promotions.filter { isPromoActiveToday(it, today) }
         val promosToEvaluate = if (!selectedPromoId.isNullOrBlank() && selectedPromoId != "AUTO") {
             activePromos.filter { it.id == selectedPromoId }
-        } else {
-            activePromos
-        }
+        } else activePromos
 
+        val candidates = mutableListOf<CandidatePromo>()
         promosToEvaluate.forEach { promo ->
-            var isEligible = false
-            var currentVal = 0.0
-            var applicableIndices = emptyList<Int>()
+            val isFamily = promo.targetType == PromoTargetType.FAMILY
+            val idxs = if (isFamily) familyIndices(promo) else productIndices(promo)
+            if (idxs.isEmpty()) return@forEach
+            val currentVal = conditionValue(promo, idxs)
+
             var appliedTier: PromotionTier? = null
-
-            if (promo.targetType == PromoTargetType.FAMILY) {
-                val famList = getTargetFamilyList(promo).map { it.trim().lowercase() }
-                var aggCartons = 0
-                var aggAmount = 0.0
-                val distinctIndices = mutableListOf<Int>()
-                items.forEachIndexed { idx, itm ->
-                    val meta = productMap[itm.productId] ?: productMap[itm.productReference]
-                    val cat = meta?.categoryId ?: "FA0015"
-                    val famObj = BardahlFamilies.resolve(cat)
-                    val itemFamTokens = listOf(
-                        cat.lowercase(),
-                        famObj.code.lowercase(),
-                        famObj.label.lowercase(),
-                        normalizeFamily(cat).lowercase(),
-                        normalizeFamily(famObj.label).lowercase()
-                    )
-                    val isFamMatch = famList.any { tf ->
-                        val ntf = normalizeFamily(tf).lowercase()
-                        itemFamTokens.any { tok -> tok == tf || tok == ntf || tok.contains(tf) || tf.contains(tok) }
-                    }
-                    if (isFamMatch) {
-                        val upb = meta?.unitsPerBox ?: (if (itm.unitsPerBox > 0) itm.unitsPerBox else 12)
-                        aggCartons += itm.quantity / upb
-                        aggAmount += itm.unitPriceTtc * itm.quantity
-                        distinctIndices.add(idx)
-                    }
-                }
-
-                if (distinctIndices.isNotEmpty()) {
-                    if (promo.type == PromotionType.TYPE_4) {
-                        currentVal = aggAmount
-                        if (promo.tiers.isNotEmpty()) {
-                            val matched = matchTier(promo.tiers, currentVal)
-                            if (matched != null && isTierActive(matched, promo.type)) {
-                                isEligible = true
-                                appliedTier = matched
-                                applicableIndices = distinctIndices
-                            }
-                        } else if (currentVal >= promo.threshold) {
-                            isEligible = true
-                            applicableIndices = distinctIndices
-                        }
-                    } else {
-                        currentVal = aggCartons.toDouble()
-                        if (promo.tiers.isNotEmpty()) {
-                            val matched = matchTier(promo.tiers, currentVal)
-                            if (matched != null && isTierActive(matched, promo.type)) {
-                                isEligible = true
-                                appliedTier = matched
-                                applicableIndices = distinctIndices
-                            }
-                        } else if (currentVal >= promo.threshold && (promo.type != PromotionType.TYPE_5 || (promo.unitPrice ?: 0.0) > 0.0)) {
-                            isEligible = true
-                            applicableIndices = distinctIndices
-                        }
-                    }
-                }
+            val eligible = if (promo.tiers.isNotEmpty()) {
+                appliedTier = matchTier(promo.tiers, currentVal)
+                appliedTier != null && isTierActive(appliedTier, promo.type)
             } else {
-                val targetRefs = (promo.targetProductRefs + listOfNotNull(promo.targetProductRef, promo.targetProductId))
-                    .map { it.trim().lowercase() }
-                    .filter { it.isNotBlank() }
-                var aggCartons = 0
-                val distinctIndices = mutableListOf<Int>()
-                items.forEachIndexed { idx, itm ->
-                    val meta = productMap[itm.productId] ?: productMap[itm.productReference]
-                    val itemKeys = listOfNotNull(itm.productId, itm.productReference, meta?.id, meta?.reference, meta?.code)
-                        .map { it.trim().lowercase() }
-                    val matchesRef = targetRefs.any { it in itemKeys }
-                    val matchesName = !promo.targetProductName.isNullOrBlank() && 
-                        (itm.productName.contains(promo.targetProductName!!, ignoreCase = true) || (meta != null && meta.name.contains(promo.targetProductName!!, ignoreCase = true)))
-                    if (matchesRef || matchesName) {
-                        val upb = meta?.unitsPerBox ?: (if (itm.unitsPerBox > 0) itm.unitsPerBox else 12)
-                        aggCartons += itm.quantity / upb
-                        distinctIndices.add(idx)
-                    }
-                }
+                currentVal >= promo.threshold && (promo.type != PromotionType.TYPE_5 || (promo.unitPrice ?: 0.0) > 0.0)
+            }
+            if (!eligible) return@forEach
 
-                if (distinctIndices.isNotEmpty()) {
-                    currentVal = aggCartons.toDouble()
-                    if (promo.tiers.isNotEmpty()) {
-                        val matched = matchTier(promo.tiers, currentVal)
-                        if (matched != null && isTierActive(matched, promo.type)) {
-                            isEligible = true
-                            appliedTier = matched
-                            applicableIndices = distinctIndices
-                        }
-                    } else if (currentVal >= promo.threshold && (promo.type != PromotionType.TYPE_5 || (promo.unitPrice ?: 0.0) > 0.0)) {
-                        isEligible = true
-                        applicableIndices = distinctIndices
+            var effDiscount = appliedTier?.discountPercent ?: promo.discountPercent
+            var effFreeQty = appliedTier?.let { t -> if (t.freeGifts.isNotEmpty()) t.freeGifts.take(3).sumOf { maxOf(1, it.qty) } else t.freeQuantity } ?: promo.freeQuantity
+            var effVoucher = appliedTier?.voucherAmount ?: promo.voucherAmount
+            var effUnitPrice: Double? = appliedTier?.unitPrice ?: promo.unitPrice
+            // Application stricte des types (identique Web)
+            when (promo.type) {
+                PromotionType.TYPE_1 -> { effFreeQty = 0; effVoucher = 0.0; effUnitPrice = null }
+                PromotionType.TYPE_2 -> { effVoucher = 0.0; effUnitPrice = null }
+                PromotionType.TYPE_3 -> { effFreeQty = 0; effDiscount = 0.0; effUnitPrice = null }
+                PromotionType.TYPE_4 -> { effFreeQty = 0; effVoucher = 0.0; effUnitPrice = null }
+                PromotionType.TYPE_5 -> { effFreeQty = 0; effVoucher = 0.0; effDiscount = 0.0 }
+            }
+
+            // Cadeaux du palier atteint
+            val gifts = mutableListOf<OrderItem>()
+            var giftSummary: String? = null
+            if (promo.type == PromotionType.TYPE_2 && effFreeQty > 0) {
+                if (promo.freeItemType == FreeItemType.SAME_PRODUCT) {
+                    val src = items[idxs.first()]
+                    val upb = upbOf(src)
+                    val freeUnits = effFreeQty * upb
+                    gifts.add(OrderItem(productId = src.productId, productName = src.productName, productReference = src.productReference,
+                        quantity = 0, freeQuantity = freeUnits, unitPriceTtc = 0.0, unitsPerBox = upb, promoTag = "Cadeau: ${promo.name}"))
+                    giftSummary = "$effFreeQty carton(s) gratuit(s) de ${src.productName} ($freeUnits un.)"
+                } else {
+                    val tierGifts = appliedTier?.freeGifts?.take(3).orEmpty()
+                    val giftSpecs: List<Pair<String, Int>> = if (tierGifts.isNotEmpty()) {
+                        tierGifts.map { it.ref to maxOf(1, it.qty) }
+                    } else {
+                        val refs = if (promo.freeProductRefs.isNotEmpty()) promo.freeProductRefs.take(3)
+                        else listOfNotNull(promo.freeProductRef ?: promo.freeProductId).filter { !it.equals("null", true) }.take(3)
+                        refs.map { r -> r to (promo.freeProductQuantities[r] ?: (if (effFreeQty > 0) effFreeQty else 1)) }
+                    }
+                    val names = mutableListOf<String>()
+                    giftSpecs.forEach { (gRef, gQty) ->
+                        val giftMeta = productMap[gRef] ?: allProducts.find { it.reference.equals(gRef, true) || it.id == gRef || it.code.equals(gRef, true) }
+                        val giftRef = giftMeta?.reference ?: gRef
+                        val giftName = giftMeta?.name ?: tierGifts.firstOrNull { it.ref == gRef }?.name?.takeIf { it.isNotBlank() } ?: promo.freeProductName?.takeIf { !it.equals("null", true) } ?: giftRef
+                        val upb = giftMeta?.unitsPerBox?.takeIf { it > 0 } ?: 12
+                        val freeUnits = gQty * upb
+                        names.add("$gQty ctn de $giftName")
+                        gifts.add(OrderItem(productId = giftMeta?.id ?: gRef, productName = giftName, productReference = giftRef,
+                            quantity = 0, freeQuantity = freeUnits, unitPriceTtc = 0.0, unitsPerBox = upb, promoTag = "Cadeau: ${promo.name}"))
+                    }
+                    if (names.isNotEmpty()) {
+                        giftSummary = if (tierGifts.isNotEmpty()) "Cadeaux palier (${appliedTier?.let { tierMin(it).toInt() } ?: 0}+) : ${names.joinToString(" + ")}"
+                        else "Cadeaux offerts : ${names.joinToString(" + ")}"
                     }
                 }
             }
 
-            if (isEligible) {
-                val effDiscount = if (promo.type == PromotionType.TYPE_5) 0.0 else (appliedTier?.discountPercent ?: promo.discountPercent)
-                val effFreeQty = if (promo.type == PromotionType.TYPE_5) 0 else (appliedTier?.freeQuantity ?: promo.freeQuantity)
-                val effVoucher = if (promo.type == PromotionType.TYPE_5) 0.0 else promo.voucherAmount
-                val effUnitPrice = if (promo.type == PromotionType.TYPE_5) (appliedTier?.unitPrice ?: promo.unitPrice) else null
-                val famList = if (promo.targetType == PromoTargetType.FAMILY) getTargetFamilyList(promo) else emptyList()
-                val targetKey = if (promo.targetType == PromoTargetType.FAMILY) "FAM_${famList.sorted().joinToString("_") { it.uppercase() }}" else "PROD_${promo.targetProductRef ?: promo.targetProductId}"
-                val targetDisplay = if (promo.targetType == PromoTargetType.FAMILY) {
-                    if (famList.size > 1) "Familles ${famList.joinToString(", ")}" else "Famille ${famList.firstOrNull() ?: promo.targetFamily ?: ""}"
-                } else (promo.targetProductName ?: promo.targetProductRef ?: "Produit")
+            // Valeur client de l'offre (DH TTC) pour l'arbitrage "meilleure offre"
+            var value = 0.0
+            if (effDiscount > 0.0) value += idxs.sumOf { items[it].unitPriceTtc * items[it].quantity * effDiscount / 100.0 }
+            if (promo.type == PromotionType.TYPE_5 && (effUnitPrice ?: 0.0) > 0.0) {
+                value += idxs.sumOf { i -> maxOf(0.0, items[i].unitPriceTtc - effUnitPrice!!) * items[i].quantity }
+            }
+            gifts.forEach { g ->
+                val gm = productMap[g.productId] ?: productMap[g.productReference]
+                val price = gm?.unitPriceTtc ?: items.firstOrNull { it.productId == g.productId || it.productReference == g.productReference }?.unitPriceTtc ?: 0.0
+                value += price * g.freeQuantity
+            }
+            if (promo.type == PromotionType.TYPE_3) value += effVoucher
 
-                candidates.add(
-                    CandidatePromo(
-                        promo = promo,
-                        targetKey = targetKey,
-                        targetDisplay = targetDisplay,
-                        currentConditionValue = currentVal,
-                        threshold = appliedTier?.let { tierMin(it) } ?: promo.threshold,
-                        appliedTier = appliedTier,
-                        discountPercent = effDiscount,
-                        freeQuantity = effFreeQty,
-                        voucherAmount = effVoucher,
-                        unitPrice = effUnitPrice,
-                        applicableIndices = applicableIndices
-                    )
+            val famList = if (isFamily) getTargetFamilyList(promo) else emptyList()
+            val refs = targetRefsOf(promo)
+            val targetKey = if (isFamily) "FAM_${famList.map { it.uppercase() }.sorted().joinToString("_")}" else "PRODS_${refs.sorted().joinToString("_")}"
+            val targetDisplay = if (isFamily) {
+                if (famList.size > 1) "Familles « ${famList.joinToString(", ")} »" else "Famille « ${famList.firstOrNull() ?: promo.targetFamily ?: ""} »"
+            } else {
+                if (refs.size > 1) "${refs.size} réf. Bardahl (${refs.take(3).joinToString(", ")}${if (refs.size > 3) "..." else ""})"
+                else (promo.targetProductName?.takeIf { it.isNotBlank() && !it.equals("null", true) } ?: refs.firstOrNull() ?: "Produit")
+            }
+
+            candidates.add(
+                CandidatePromo(
+                    promo = promo,
+                    targetKey = targetKey,
+                    targetDisplay = targetDisplay,
+                    currentConditionValue = currentVal,
+                    threshold = appliedTier?.let { tierMin(it) } ?: promo.threshold,
+                    appliedTier = appliedTier,
+                    discountPercent = effDiscount,
+                    freeQuantity = effFreeQty,
+                    voucherAmount = effVoucher,
+                    unitPrice = effUnitPrice,
+                    applicableIndices = idxs,
+                    giftItems = gifts,
+                    giftSummary = giftSummary,
+                    offerValue = value
                 )
-            }
+            )
         }
 
-        // Non-Cumul & Conflicts (Section 10 & 16 + PROMO-MOB-01)
-        // Regrouper aussi les promotions concurrentes qui ciblent le même article (ex: une promo Famille + une promo Produit sur la réf 1032)
+        // Non-cumul : regroupement des promotions concurrentes (même cible OU au moins un article commun)
+        val bestFirst = compareByDescending<CandidatePromo> { Math.round(it.offerValue * 100.0) }
+            .thenByDescending { it.freeQuantity }
+            .thenByDescending { it.discountPercent }
+            .thenBy { candidates.indexOf(it) }
+
         val conflicts = mutableListOf<PromotionConflict>()
         val retained = mutableListOf<CandidatePromo>()
-
-        fun promoScore(cp: CandidatePromo): Double =
-            cp.discountPercent + (cp.freeQuantity * 5.0) + (cp.voucherAmount / 20.0) +
-                (if (cp.promo.type == PromotionType.TYPE_5 && (cp.unitPrice ?: 0.0) > 0.0) 15.0 else 0.0)
-
-        // Construire des composantes connexes de promotions qui partagent un targetKey OU au moins un indice produit
         val visited = BooleanArray(candidates.size)
         for (i in candidates.indices) {
             if (visited[i]) continue
             val group = mutableListOf<CandidatePromo>()
             val queue = ArrayDeque<Int>()
-            queue.add(i)
-            visited[i] = true
+            queue.add(i); visited[i] = true
             while (queue.isNotEmpty()) {
-                val curIdx = queue.removeFirst()
-                val cur = candidates[curIdx]
+                val cur = candidates[queue.removeFirst()]
                 group.add(cur)
                 for (j in candidates.indices) {
                     if (visited[j]) continue
                     val other = candidates[j]
-                    val sharesTarget = cur.targetKey == other.targetKey
-                    val sharesItem = cur.applicableIndices.any { it in other.applicableIndices }
-                    if (sharesTarget || sharesItem) {
-                        visited[j] = true
-                        queue.add(j)
+                    if (cur.targetKey == other.targetKey || cur.applicableIndices.any { it in other.applicableIndices }) {
+                        visited[j] = true; queue.add(j)
                     }
                 }
             }
-
             if (group.size == 1) {
                 retained.add(group.first())
             } else {
+                val sorted = group.sortedWith(bestFirst)
                 val conflictKey = group.map { it.targetKey }.distinct().sorted().joinToString("|")
                 val conflictDisplay = group.map { it.targetDisplay }.distinct().joinToString(" / ")
-                conflicts.add(PromotionConflict(conflictKey, conflictDisplay, group))
-                val chosenId = group.firstNotNullOfOrNull { selectedChoices[it.targetKey] } ?: selectedChoices[conflictKey]
-                val chosen = group.firstOrNull { it.promo.id == chosenId }
-                if (chosen != null) {
-                    retained.add(chosen)
-                } else {
-                    // Sélectionner uniquement la meilleure offre (non cumulée)
-                    val sorted = group.sortedByDescending { promoScore(it) }
-                    retained.add(sorted.first())
-                }
+                val manualId = selectedChoices[conflictKey] ?: group.firstNotNullOfOrNull { selectedChoices[it.targetKey] }
+                val chosen = sorted.firstOrNull { it.promo.id == manualId } ?: sorted.first()
+                conflicts.add(PromotionConflict(conflictKey, conflictDisplay, sorted, chosen.promo.id))
+                retained.add(chosen)
             }
         }
 
-        // Calculate Advantages
+        // Application intégrale de l'offre retenue
         val lineDiscounts = mutableMapOf<Int, Double>()
         val appliedUnitPrices = mutableMapOf<Int, Double>()
-        var totalDiscountFromPromos = 0.0
         val freeItems = mutableListOf<OrderItem>()
         var voucherDiscount = 0.0
         val appliedPromotions = mutableListOf<AppliedPromotionInfo>()
 
         retained.forEach { cp ->
-            // A. Discount %
             if (cp.discountPercent > 0.0) {
-                cp.applicableIndices.forEach { idx ->
-                    val cur = lineDiscounts[idx] ?: 0.0
-                    lineDiscounts[idx] = maxOf(cur, cp.discountPercent)
-                }
+                cp.applicableIndices.forEach { idx -> lineDiscounts[idx] = maxOf(lineDiscounts[idx] ?: 0.0, cp.discountPercent) }
             }
-
-            // B. Free Gift items
-            var giftSummary: String? = null
-            val hasTierGifts = (cp.appliedTier?.freeGifts?.isNotEmpty() == true)
-            if (cp.promo.type == PromotionType.TYPE_2 && (cp.freeQuantity > 0 || hasTierGifts)) {
-                if (cp.promo.freeItemType == FreeItemType.SAME_PRODUCT) {
-                    val srcItem = if (cp.applicableIndices.isNotEmpty()) items[cp.applicableIndices.first()] else null
-                    if (srcItem != null && cp.freeQuantity > 0) {
-                        val upb = productMap[srcItem.productId]?.unitsPerBox ?: (if (srcItem.unitsPerBox > 0) srcItem.unitsPerBox else 12)
-                        val freeUnits = cp.freeQuantity * upb
-                        freeItems.add(
-                            OrderItem(
-                                productId = srcItem.productId,
-                                productName = srcItem.productName,
-                                productReference = srcItem.productReference,
-                                quantity = 0,
-                                freeQuantity = freeUnits,
-                                unitPriceTtc = 0.0,
-                                unitsPerBox = upb,
-                                promoTag = "Cadeau: ${cp.promo.name}"
-                            )
-                        )
-                        giftSummary = "${cp.freeQuantity} carton(s) gratuit(s) de ${srcItem.productName} ($freeUnits un.)"
-                    }
-                } else {
-                    // NEW-05: Cadeaux spécifiques au palier atteint (max 3 références, quantité indépendante par référence)
-                    val tierGifts = cp.appliedTier?.freeGifts?.take(3) ?: emptyList()
-                    if (tierGifts.isNotEmpty()) {
-                        val names = mutableListOf<String>()
-                        tierGifts.forEach { tg ->
-                            val giftMeta = productMap[tg.ref] ?: allProducts.find { it.reference.equals(tg.ref, ignoreCase = true) || it.id == tg.ref || it.code.equals(tg.ref, ignoreCase = true) }
-                            val giftRef = giftMeta?.reference ?: tg.ref
-                            val giftName = giftMeta?.name ?: tg.name.ifBlank { giftRef }
-                            val upb = giftMeta?.unitsPerBox ?: 12
-                            val indQty = maxOf(1, tg.qty)
-                            val freeUnits = indQty * upb
-                            names.add("${indQty} ctn de $giftName")
-                            freeItems.add(
-                                OrderItem(
-                                    productId = giftMeta?.id ?: tg.ref,
-                                    productName = giftName,
-                                    productReference = giftRef,
-                                    quantity = 0,
-                                    freeQuantity = freeUnits,
-                                    unitPriceTtc = 0.0,
-                                    unitsPerBox = upb,
-                                    promoTag = "Cadeau: ${cp.promo.name}"
-                                )
-                            )
-                        }
-                        giftSummary = "Cadeaux palier (${cp.threshold.toInt()}+) : ${names.joinToString(" + ")}"
-                    } else {
-                        val giftRefs = if (cp.promo.freeProductRefs.isNotEmpty()) {
-                            cp.promo.freeProductRefs.take(3)
-                        } else {
-                            listOfNotNull(cp.promo.freeProductRef ?: cp.promo.freeProductId).take(3)
-                        }
-
-                        if (giftRefs.isNotEmpty()) {
-                            val names = mutableListOf<String>()
-                            giftRefs.forEach { gRef ->
-                                val giftMeta = productMap[gRef] ?: allProducts.find { it.reference.equals(gRef, ignoreCase = true) || it.id == gRef || it.code.equals(gRef, ignoreCase = true) }
-                                val giftRef = giftMeta?.reference ?: gRef
-                                val giftName = giftMeta?.name ?: cp.promo.freeProductName ?: giftRef
-                                val upb = giftMeta?.unitsPerBox ?: 12
-                                val indQty = cp.promo.freeProductQuantities[gRef]
-                                    ?: cp.promo.freeProductQuantities[giftRef]
-                                    ?: (if (cp.freeQuantity > 0) cp.freeQuantity else 1)
-                                val freeUnits = indQty * upb
-                                names.add("${indQty} ctn de $giftName")
-                                freeItems.add(
-                                    OrderItem(
-                                        productId = giftMeta?.id ?: gRef,
-                                        productName = giftName,
-                                        productReference = giftRef,
-                                        quantity = 0,
-                                        freeQuantity = freeUnits,
-                                        unitPriceTtc = 0.0,
-                                        unitsPerBox = upb,
-                                        promoTag = "Cadeau: ${cp.promo.name}"
-                                    )
-                                )
-                            }
-                            giftSummary = "Cadeaux offerts : ${names.joinToString(" + ")}"
-                        }
-                    }
-                }
-            }
-
-            // C. Voucher
-            if (cp.voucherAmount > 0.0 && cp.promo.type == PromotionType.TYPE_3) {
-                voucherDiscount += cp.voucherAmount
-            }
-
-            // D. Prix de Vente Dégressif (Type 5)
+            freeItems.addAll(cp.giftItems)
+            var summary = cp.giftSummary
+            if (cp.promo.type == PromotionType.TYPE_3 && cp.voucherAmount > 0.0) voucherDiscount += cp.voucherAmount
             if (cp.promo.type == PromotionType.TYPE_5 && (cp.unitPrice ?: 0.0) > 0.0) {
                 val newPrice = cp.unitPrice!!
                 cp.applicableIndices.forEach { idx ->
                     appliedUnitPrices[idx] = newPrice
-                    val item = items[idx]
-                    if (item.unitPriceTtc > newPrice) {
-                        val unitDiff = item.unitPriceTtc - newPrice
-                        val discPct = (unitDiff / item.unitPriceTtc) * 100.0
-                        val cur = lineDiscounts[idx] ?: 0.0
-                        lineDiscounts[idx] = maxOf(cur, discPct)
-                    }
                 }
-                giftSummary = "Prix dégressif appliqué : %.2f DH TTC / un.".format(newPrice)
+                summary = "Prix dégressif appliqué : %.2f DH TTC / un.".format(java.util.Locale.US, newPrice)
             }
-
             val conditionReachedText = if (cp.promo.type == PromotionType.TYPE_4) {
-                "%.2f DH (Seuil : %.2f DH)".format(cp.currentConditionValue, cp.threshold)
+                "%.2f DH (Seuil : %.2f DH)".format(java.util.Locale.US, cp.currentConditionValue, cp.threshold)
             } else {
                 "${cp.currentConditionValue.toInt()} carton(s) (Seuil : ${cp.threshold.toInt()} cartons)"
             }
-
             appliedPromotions.add(
                 AppliedPromotionInfo(
                     promoId = cp.promo.id,
@@ -639,7 +499,7 @@ object PromotionEngine {
                     targetDisplay = cp.targetDisplay,
                     conditionReached = conditionReachedText,
                     discountPercent = cp.discountPercent,
-                    giftSummary = giftSummary,
+                    giftSummary = summary,
                     freeQuantity = cp.freeQuantity,
                     voucherAmount = cp.voucherAmount,
                     unitPrice = cp.unitPrice
@@ -647,15 +507,12 @@ object PromotionEngine {
             )
         }
 
-        // Calculer le montant total des remises promo sans doublon à partir de lineDiscounts / appliedUnitPrices
+        // Montant total des remises promo (sans double comptage, sur le prix effectif)
+        var totalDiscountFromPromos = 0.0
         lineDiscounts.forEach { (idx, pct) ->
             val item = items.getOrNull(idx) ?: return@forEach
-            val degPrice = appliedUnitPrices[idx]
-            totalDiscountFromPromos += if (degPrice != null && item.unitPriceTtc > degPrice) {
-                (item.unitPriceTtc - degPrice) * item.quantity
-            } else {
-                (item.unitPriceTtc * item.quantity) * (pct / 100.0)
-            }
+            val effectivePrice = appliedUnitPrices[idx] ?: item.unitPriceTtc
+            totalDiscountFromPromos += (effectivePrice * item.quantity) * (pct / 100.0)
         }
 
         return PromotionResult(

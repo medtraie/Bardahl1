@@ -414,6 +414,21 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
         effectiveDiscount = 0
       }
 
+      // Cadeaux prévus par le palier atteint (calculés ici pour évaluer la valeur réelle de l'offre)
+      const { giftItems, giftSummary } = buildGiftItems(promo, appliedTier, effectiveFreeQty, applicableItems, productMetaMap, allProducts)
+
+      // PROMO-MOB-01 : valeur client de l'offre en DH TTC (remise + cadeaux + bon + prix dégressif)
+      let offerValue = 0
+      applicableItems.forEach(({ item }) => {
+        const lineGross = parseFloat(item.priceTtc || 0) * parseInt(item.qty || 0, 10)
+        if (effectiveDiscount > 0) offerValue += lineGross * (effectiveDiscount / 100)
+        if (promo.type === 'TYPE_5' && effectiveUnitPrice > 0) {
+          offerValue += Math.max(0, parseFloat(item.priceTtc || 0) - effectiveUnitPrice) * parseInt(item.qty || 0, 10)
+        }
+      })
+      giftItems.forEach(g => { offerValue += (g.unitValueTtc || 0) * (g.giftUnits || 0) })
+      if (promo.type === 'TYPE_3') offerValue += effectiveVoucher
+
       candidatePromos.push({
         promo,
         targetKey,
@@ -425,51 +440,63 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
         freeQuantity: effectiveFreeQty,
         voucherAmount: effectiveVoucher,
         unitPrice: effectiveUnitPrice,
-        applicableItems
+        applicableItems,
+        giftItems,
+        giftSummary,
+        offerValue
       })
     }
   })
 
-  // 5. Gestion des Conflits & Non-Cumul sur une même cible
-  const targetGroups = {}
-  candidatePromos.forEach(cp => {
-    if (!targetGroups[cp.targetKey]) {
-      targetGroups[cp.targetKey] = []
-    }
-    targetGroups[cp.targetKey].push(cp)
-  })
+  // 5. Non-cumul (PROMO-MOB-01) : les promotions qui portent sur une même cible OU sur au moins un même
+  //    article sont concurrentes ; seule la meilleure offre (valeur client en DH TTC) est retenue,
+  //    sauf choix explicite du commercial.
+  const bestFirst = (a, b) => {
+    const dv = Math.round(b.offerValue * 100) - Math.round(a.offerValue * 100)
+    if (dv !== 0) return dv
+    if (b.freeQuantity !== a.freeQuantity) return b.freeQuantity - a.freeQuantity
+    if (b.discountPercent !== a.discountPercent) return b.discountPercent - a.discountPercent
+    return candidatePromos.indexOf(a) - candidatePromos.indexOf(b)
+  }
 
   const conflicts = []
   const retainedPromos = []
+  const visited = new Array(candidatePromos.length).fill(false)
+  for (let i = 0; i < candidatePromos.length; i++) {
+    if (visited[i]) continue
+    const group = []
+    const queue = [i]
+    visited[i] = true
+    while (queue.length > 0) {
+      const cur = candidatePromos[queue.shift()]
+      group.push(cur)
+      const curIdx = new Set(cur.applicableItems.map(a => a.idx))
+      for (let j = 0; j < candidatePromos.length; j++) {
+        if (visited[j]) continue
+        const other = candidatePromos[j]
+        if (other.targetKey === cur.targetKey || other.applicableItems.some(a => curIdx.has(a.idx))) {
+          visited[j] = true
+          queue.push(j)
+        }
+      }
+    }
 
-  Object.entries(targetGroups).forEach(([targetKey, group]) => {
     if (group.length === 1) {
       retainedPromos.push(group[0])
     } else {
-      // Conflit : plusieurs promotions éligibles pour cette même cible
-      const chosenPromoId = selectedChoices[targetKey]
-      const chosen = group.find(cp => cp.promo.id === chosenPromoId)
-
+      const sorted = [...group].sort(bestFirst)
+      const conflictKey = Array.from(new Set(group.map(g => g.targetKey))).sort().join('|')
+      const manualId = selectedChoices[conflictKey] || group.map(g => selectedChoices[g.targetKey]).find(Boolean)
+      const chosen = sorted.find(cp => cp.promo.id === manualId) || sorted[0]
       conflicts.push({
-        targetKey,
-        targetDisplay: group[0].targetDisplay,
-        options: group,
-        chosenPromoId: chosen ? chosen.promo.id : null
+        targetKey: conflictKey,
+        targetDisplay: Array.from(new Set(group.map(g => g.targetDisplay))).join(' / '),
+        options: sorted,
+        chosenPromoId: chosen.promo.id
       })
-
-      if (chosen) {
-        retainedPromos.push(chosen)
-      } else {
-        // Sélectionner par défaut l'offre la plus avantageuse pour le client
-        const sorted = [...group].sort((a, b) => {
-          const scoreA = a.discountPercent + (a.freeQuantity * 5) + (a.voucherAmount / 20)
-          const scoreB = b.discountPercent + (b.freeQuantity * 5) + (b.voucherAmount / 20)
-          return scoreB - scoreA
-        })
-        retainedPromos.push(sorted[0])
-      }
+      retainedPromos.push(chosen)
     }
-  })
+  }
 
   // 6. Calcul des avantages concrets et application
   const lineDiscounts = {}
@@ -489,104 +516,27 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
         lineDiscounts[idx] = Math.max(lineDiscounts[idx] || 0, discountPercent)
         const itemTotal = (item.priceTtc || 0) * (item.qty || 1)
         promoItemsSubtotal += itemTotal
-        totalDiscountFromPromos += itemTotal * (discountPercent / 100)
       })
     }
 
-    // B. Cartons gratuits (Type 2 uniquement, calcul strict non-cumulatif selon palier atteint)
-    let giftSummary = null
-    if (promo.type === 'TYPE_2' && freeQuantity > 0) {
-      if (promo.freeItemType === 'SAME_PRODUCT') {
-        const sourceItem = applicableItems[0]?.item
-        if (sourceItem) {
-          freeItems.push({
-            productId: sourceItem.productId,
-            reference: sourceItem.reference,
-            productName: sourceItem.productName,
-            qtyGratuit: freeQuantity,
-            priceTtc: 0,
-            promoId: promo.id,
-            promoName: promo.name
-          })
-          giftSummary = `${freeQuantity} carton(s) offert(s) de ${sourceItem.productName} (Même réf. ${sourceItem.reference})`
-        }
-      } else {
-        // NEW-05: Cadeaux par palier (1 à 3 références max, quantité indépendante par référence)
-        const tierGifts = (appliedTier && Array.isArray(appliedTier.freeGifts) && appliedTier.freeGifts.length > 0)
-          ? appliedTier.freeGifts.slice(0, 3)
-          : null
-
-        if (tierGifts) {
-          const summaries = []
-          tierGifts.forEach(g => {
-            const giftMeta = productMetaMap[g.ref] || allProducts.find(p => p.reference === g.ref || p.id === g.ref) || {}
-            const r = giftMeta.reference || g.ref
-            const n = giftMeta.name || g.name || r
-            const indQty = Math.max(1, parseInt(g.qty, 10) || 1)
-            summaries.push(`${indQty} ctn ${r}`)
-            freeItems.push({
-              productId: giftMeta.id || g.ref,
-              reference: r,
-              productName: n,
-              qtyGratuit: indQty,
-              priceTtc: 0,
-              promoId: promo.id,
-              promoName: promo.name
-            })
-          })
-          giftSummary = `Cadeaux palier (${appliedTier.minVal}+) : ${summaries.join(' + ')}`
-        } else {
-          // Fallback: mode seuil unique ou anciennes promos sans freeGifts par palier
-          const rawGiftRefs = (promo.freeProductRefs && Array.isArray(promo.freeProductRefs) && promo.freeProductRefs.length > 0)
-            ? promo.freeProductRefs
-            : (promo.freeProductRef ? [promo.freeProductRef] : (promo.freeProductId ? [promo.freeProductId] : []))
-          const giftRefs = rawGiftRefs.slice(0, 3)
-
-          if (giftRefs.length > 0) {
-            const summaries = []
-            giftRefs.forEach(gRef => {
-              const giftMeta = productMetaMap[gRef] || allProducts.find(p => p.reference === gRef || p.id === gRef) || {}
-              const r = giftMeta.reference || gRef
-              const n = giftMeta.name || r
-              const indQty = (promo.freeProductQuantities && promo.freeProductQuantities[gRef] !== undefined)
-                ? (parseInt(promo.freeProductQuantities[gRef], 10) || 1)
-                : (freeQuantity || 1)
-              summaries.push(`${indQty} ctn ${r}`)
-              freeItems.push({
-                productId: giftMeta.id || gRef,
-                reference: r,
-                productName: n,
-                qtyGratuit: indQty,
-                priceTtc: 0,
-                promoId: promo.id,
-                promoName: promo.name
-              })
-            })
-            giftSummary = `Cadeaux offerts : ${summaries.join(' + ')}`
-          }
-        }
-      }
-    }
+    // B. Cartons gratuits (Type 2) : tous les cadeaux du palier retenu
+    let giftSummary = cp.giftSummary || null
+    ;(cp.giftItems || []).forEach(g => {
+      const { unitValueTtc, giftUnits, ...freeItem } = g
+      freeItems.push(freeItem)
+    })
 
     // C. Bon d'achat fixe immédiat (Type 3 uniquement, déduit globalement sur le bon de commande)
     if (promo.type === 'TYPE_3' && voucherAmount > 0) {
       voucherDiscount += voucherAmount
     }
 
-    // D. Prix de vente dégressif par carton (Type 5)
+    // D. Prix de vente dégressif par carton (Type 5 — NEW-03: modifie directement le prix unitaire, sans calculer de remise %)
     if (promo.type === 'TYPE_5' && unitPrice > 0 && applicableItems.length > 0) {
       applicableItems.forEach(({ item, idx }) => {
         appliedUnitPrices[idx] = unitPrice
-        const originalPrice = parseFloat(item.priceTtc || 0)
         const qtyUnits = parseInt(item.qty || 1, 10)
-        const itemTotal = originalPrice * qtyUnits
-        promoItemsSubtotal += itemTotal
-        if (originalPrice > unitPrice) {
-          const unitDiff = originalPrice - unitPrice
-          const discPct = (unitDiff / originalPrice) * 100
-          lineDiscounts[idx] = Math.max(lineDiscounts[idx] || 0, discPct)
-          totalDiscountFromPromos += unitDiff * qtyUnits
-        }
+        promoItemsSubtotal += unitPrice * qtyUnits
       })
       giftSummary = `Prix de vente dégressif appliqué : ${unitPrice.toFixed(2)} DH TTC / un.`
     }
@@ -623,6 +573,15 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
     })
   })
 
+  // Total des remises promo sans double comptage (une seule remise % par ligne, sur le prix effectif)
+  Object.entries(lineDiscounts).forEach(([idxStr, pct]) => {
+    const item = selectedProducts[parseInt(idxStr, 10)]
+    if (!item) return
+    const effectivePrice = appliedUnitPrices[idxStr] !== undefined ? appliedUnitPrices[idxStr] : parseFloat(item.priceTtc || 0)
+    const qty = parseInt(item.qty || 1, 10)
+    totalDiscountFromPromos += effectivePrice * qty * (pct / 100)
+  })
+
   return {
     appliedPromotions,
     candidatePromos,
@@ -635,4 +594,80 @@ export function evaluatePromotions(selectedProducts = [], allProducts = [], prom
     eligiblePromosCount: appliedPromotions.length,
     selectedPromoStatus
   }
+}
+
+/**
+ * Construit les lignes cadeaux (0,00 DH TTC) d'une promotion Type 2 pour le palier atteint.
+ * Chaque ligne porte en plus unitValueTtc / giftUnits (retirés avant restitution) pour valoriser l'offre.
+ */
+function buildGiftItems(promo, appliedTier, freeQuantity, applicableItems, productMetaMap, allProducts) {
+  const giftItems = []
+  let giftSummary = null
+  if (promo.type !== 'TYPE_2' || !(freeQuantity > 0)) return { giftItems, giftSummary }
+
+  if (promo.freeItemType === 'SAME_PRODUCT') {
+    const src = applicableItems[0]
+    const sourceItem = src?.item
+    if (sourceItem) {
+      giftItems.push({
+        productId: sourceItem.productId,
+        reference: sourceItem.reference,
+        productName: sourceItem.productName,
+        qtyGratuit: freeQuantity,
+        priceTtc: 0,
+        promoId: promo.id,
+        promoName: promo.name,
+        unitValueTtc: parseFloat(sourceItem.priceTtc || 0),
+        giftUnits: freeQuantity * (src.unitsPerBox || 1)
+      })
+      giftSummary = `${freeQuantity} carton(s) offert(s) de ${sourceItem.productName} (Même réf. ${sourceItem.reference})`
+    }
+    return { giftItems, giftSummary }
+  }
+
+  const findMeta = (ref) => productMetaMap[ref] || allProducts.find(p => p.reference === ref || p.id === ref || p.code === ref) || {}
+  const tierGifts = (appliedTier && Array.isArray(appliedTier.freeGifts) && appliedTier.freeGifts.length > 0)
+    ? appliedTier.freeGifts.slice(0, 3)
+    : null
+
+  const specs = tierGifts
+    ? tierGifts.map(g => ({ ref: g.ref, name: g.name, qty: Math.max(1, parseInt(g.qty, 10) || 1) }))
+    : (() => {
+        const rawGiftRefs = (promo.freeProductRefs && Array.isArray(promo.freeProductRefs) && promo.freeProductRefs.length > 0)
+          ? promo.freeProductRefs
+          : (promo.freeProductRef ? [promo.freeProductRef] : (promo.freeProductId ? [promo.freeProductId] : []))
+        return rawGiftRefs.slice(0, 3).map(gRef => ({
+          ref: gRef,
+          name: null,
+          qty: (promo.freeProductQuantities && promo.freeProductQuantities[gRef] !== undefined)
+            ? (parseInt(promo.freeProductQuantities[gRef], 10) || 1)
+            : (freeQuantity || 1)
+        }))
+      })()
+
+  const summaries = []
+  specs.forEach(g => {
+    const giftMeta = findMeta(g.ref)
+    const r = giftMeta.reference || g.ref
+    const n = giftMeta.name || g.name || r
+    const upb = parseInt(giftMeta.unitsPerBox || giftMeta.unitsPerCarton || 1, 10) || 1
+    summaries.push(`${g.qty} ctn ${r}`)
+    giftItems.push({
+      productId: giftMeta.id || g.ref,
+      reference: r,
+      productName: n,
+      qtyGratuit: g.qty,
+      priceTtc: 0,
+      promoId: promo.id,
+      promoName: promo.name,
+      unitValueTtc: parseFloat(giftMeta.priceTtc || giftMeta.unitPriceTtc || 0),
+      giftUnits: g.qty * upb
+    })
+  })
+  if (summaries.length > 0) {
+    giftSummary = tierGifts
+      ? `Cadeaux palier (${appliedTier.minVal}+) : ${summaries.join(' + ')}`
+      : `Cadeaux offerts : ${summaries.join(' + ')}`
+  }
+  return { giftItems, giftSummary }
 }

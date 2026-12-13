@@ -83,57 +83,102 @@ data class Category(
 data class ProductFamilyInfo(
     val code: String,
     val label: String,
-    val icon: String = "📦"
+    val icon: String = "📦",
+    val id: String = ""
 )
 
 object BardahlFamilies {
-    val all: List<ProductFamilyInfo> = listOf(
-        ProductFamilyInfo("FA0001", "SPECIFIQUES LOCAL", "🛠️"),
-        ProductFamilyInfo("FA0004", "DEGRIPPANTS", "💨"),
-        ProductFamilyInfo("FA0011", "GRAISSES INDUSTRIE LOCAL", "⚙️"),
-        ProductFamilyInfo("FA0012", "GRAISSES INDUSTRIE IMPORT", "🛢️"),
-        ProductFamilyInfo("FA0013", "ADDITIFS LOCAL", "🧪"),
-        ProductFamilyInfo("FA0014", "ADDITIFS HUILES ET B.V", "🔬"),
-        ProductFamilyInfo("FA0015", "ADDITIFS DIESEL", "⛽"),
-        ProductFamilyInfo("FA0016", "ADDITIFS ESSENCE", "⚡"),
-        ProductFamilyInfo("FA0017", "ADDITIFS TRAITEMENT RADIATEUR", "❄️"),
-        ProductFamilyInfo("FA0018", "LIQUIDES DE FREINS", "🛑"),
-        ProductFamilyInfo("FA0020", "SPECIFIQUES IMPORT", "📦"),
-        ProductFamilyInfo("FA0021", "SAVONS", "🧼"),
-        ProductFamilyInfo("FA0022", "ENTRETIEN", "🧽"),
-        ProductFamilyInfo("FA0023", "HUILES BOITES DE VITESSES", "⚙️"),
-        ProductFamilyInfo("FA0024", "HUILES VOITURES", "🚗"),
-        ProductFamilyInfo("FA0025", "LR XCL", "💧"),
-        ProductFamilyInfo("FA0026", "LR LOCAL", "🚰"),
-        ProductFamilyInfo("FA0027", "LAVE GLACE", "🚘"),
-        ProductFamilyInfo("FA0028", "HUILES CAMIONS", "🚛"),
-        ProductFamilyInfo("FA0029", "HUILES MOTO 4 TEMPS", "🏍️"),
-        ProductFamilyInfo("FA0030", "HUILES MOTO 2 TEMPS", "🛵"),
-        ProductFamilyInfo("FA0031", "ENTRETIEN MOTO", "🔧"),
-        ProductFamilyInfo("FA0032", "PLV & EMBALLAGES", "🏷️"),
-        ProductFamilyInfo("FA0033", "COLLES", "🧴"),
-        ProductFamilyInfo("FA0034", "LR LOCAL 20L", "🪣"),
-        ProductFamilyInfo("FA0035", "ADBLUE", "🔵"),
-        ProductFamilyInfo("FA0036", "LR XCL 20L", "🟦"),
-        ProductFamilyInfo("FA0037", "LG250ML", "🧪"),
-        ProductFamilyInfo("FA0038", "GRAISSES INDUSTRIE LOCAL VRAC18180", "🏭")
+    val defaults: List<ProductFamilyInfo> = listOf(
+        ProductFamilyInfo("FA0001", "SPECIFIQUES LOCAL", "🛠️", "fam_fa0001"),
+        ProductFamilyInfo("FA0004", "DEGRIPPANTS", "💨", "fam_fa0004"),
+        ProductFamilyInfo("FA0011", "GRAISSES INDUSTRIE LOCAL", "⚙️", "fam_fa0011"),
+        ProductFamilyInfo("FA0012", "GRAISSES INDUSTRIE IMPORT", "🛢️", "fam_fa0012"),
+        ProductFamilyInfo("FA0013", "ADDITIFS LOCAL", "🧪", "fam_fa0013"),
+        ProductFamilyInfo("FA0014", "ADDITIFS HUILES ET B.V", "🔬", "fam_fa0014"),
+        ProductFamilyInfo("FA0015", "ADDITIFS DIESEL", "⛽", "fam_fa0015"),
+        ProductFamilyInfo("FA0016", "ADDITIFS ESSENCE", "⚡", "fam_fa0016"),
+        ProductFamilyInfo("FA0017", "ADDITIFS TRAITEMENT RADIATEUR", "❄️", "fam_fa0017"),
+        ProductFamilyInfo("FA0018", "LIQUIDES DE FREINS", "🛑", "fam_fa0018"),
+        ProductFamilyInfo("FA0020", "SPECIFIQUES IMPORT", "📦", "fam_fa0020"),
+        ProductFamilyInfo("FA0021", "SAVONS", "🧼", "fam_fa0021"),
+        ProductFamilyInfo("FA0022", "ENTRETIEN", "🧽", "fam_fa0022"),
+        ProductFamilyInfo("FA0023", "HUILES BOITES DE VITESSES", "⚙️", "fam_fa0023"),
+        ProductFamilyInfo("FA0024", "HUILES VOITURES", "🚗", "fam_fa0024"),
+        ProductFamilyInfo("FA0025", "LR XCL", "💧", "fam_fa0025"),
+        ProductFamilyInfo("FA0026", "LR LOCAL", "🚰", "fam_fa0026"),
+        ProductFamilyInfo("FA0027", "LAVE GLACE", "🚘", "fam_fa0027"),
+        ProductFamilyInfo("FA0028", "HUILES CAMIONS", "🚛", "fam_fa0028"),
+        ProductFamilyInfo("FA0029", "HUILES MOTO 4 TEMPS", "🏍️", "fam_fa0029"),
+        ProductFamilyInfo("FA0030", "HUILES MOTO 2 TEMPS", "🛵", "fam_fa0030"),
+        ProductFamilyInfo("FA0031", "ENTRETIEN MOTO", "🔧", "fam_fa0031"),
+        ProductFamilyInfo("FA0032", "PLV & EMBALLAGES", "🏷️", "fam_fa0032"),
+        ProductFamilyInfo("FA0033", "COLLES", "🧴", "fam_fa0033"),
+        ProductFamilyInfo("FA0034", "LR LOCAL 20L", "🪣", "fam_fa0034"),
+        ProductFamilyInfo("FA0035", "ADBLUE", "🔵", "fam_fa0035"),
+        ProductFamilyInfo("FA0036", "LR XCL 20L", "🟦", "fam_fa0036"),
+        ProductFamilyInfo("FA0037", "LG250ML", "🧪", "fam_fa0037"),
+        ProductFamilyInfo("FA0038", "GRAISSES INDUSTRIE LOCAL VRAC18180", "🏭", "fam_fa0038")
     )
 
+    // Liste active (familles administrables chargées depuis Supabase, comme sur la version Web)
+    @Volatile
+    private var active: List<ProductFamilyInfo> = defaults
+
+    val all: List<ProductFamilyInfo>
+        get() = active
+
+    /** PROMO-ALL-02 / PROMO-MOB-01 : synchronise les familles dynamiques (table product_families ou categories). */
+    fun setActive(list: List<ProductFamilyInfo>?) {
+        if (list.isNullOrEmpty()) return
+        active = list
+    }
+
+    private val legacyMap = mapOf(
+        "ADDITIFS" to "FA0015",
+        "FLUIDES_LR" to "FA0025",
+        "LUB_AUTO" to "FA0024",
+        "IND_GRAISSES" to "FA0012",
+        "IND_AEROSOLS" to "FA0004",
+        "LUBRIFIANTS_MOTO" to "FA0029",
+        "LAVE_GLACE" to "FA0027",
+        "ADBLUE" to "FA0035"
+    )
+
+    /**
+     * Résolution d'une famille à partir d'un code / libellé / id.
+     * Portage fidèle de getFamilyInfo() (react-web/src/data/familiesData.js) pour garantir
+     * le même rattachement produit ↔ famille sur Web et mobile.
+     */
     fun resolve(rawCodeOrLabel: String?): ProductFamilyInfo {
+        val families = active
         if (rawCodeOrLabel.isNullOrBlank() || rawCodeOrLabel.equals("null", ignoreCase = true)) {
-            return ProductFamilyInfo("FA0015", "ADDITIFS DIESEL", "⛽")
+            return families.firstOrNull { it.code == "FA0015" } ?: ProductFamilyInfo("FA0015", "ADDITIFS DIESEL", "⛽", "fam_fa0015")
         }
-        val clean = rawCodeOrLabel.trim().uppercase()
-        all.find { it.code.equals(clean, ignoreCase = true) || it.label.equals(clean, ignoreCase = true) }?.let { return it }
-        // Legacy fallback mapping
-        return when {
-            clean.contains("LUB_AUTO") || clean.contains("HUILE") -> all.first { it.code == "FA0024" }
-            clean.contains("ADDITIF") -> all.first { it.code == "FA0015" }
-            clean.contains("FLUIDE") || clean.contains("XCL") || clean.contains("LR") -> all.first { it.code == "FA0025" }
-            clean.contains("GRAISSE") -> all.first { it.code == "FA0012" }
-            clean.contains("AEROSOL") || clean.contains("DEGRIPPANT") -> all.first { it.code == "FA0004" }
-            else -> ProductFamilyInfo(clean, clean, "📦")
-        }
+        val c = rawCodeOrLabel.trim().uppercase()
+
+        // 1. Correspondance exacte code / libellé / id
+        families.firstOrNull {
+            it.code.uppercase() == c || it.label.uppercase() == c || (it.id.isNotBlank() && it.id.uppercase() == c)
+        }?.let { return it }
+
+        // 2. Mappings historiques
+        legacyMap[c]?.let { code -> families.firstOrNull { it.code == code }?.let { return it } }
+
+        // 3. Recherche partielle code / libellé
+        families.firstOrNull {
+            (it.code.isNotBlank() && c.contains(it.code.uppercase())) || (it.label.isNotBlank() && c.contains(it.label.uppercase()))
+        }?.let { return it }
+
+        // 4. Mots-clés métiers
+        val first = families.firstOrNull() ?: defaults.first()
+        if (c.contains("GRAISSE")) return families.firstOrNull { it.code == "FA0011" || it.code == "FA0012" } ?: first
+        if (c.contains("ADDITIF")) return families.firstOrNull { it.code == "FA0015" || it.code == "FA0016" || it.code == "FA0013" } ?: first
+        if (c.contains("LR") || c.contains("REFROIDISSEMENT") || c.contains("ANTIGEL")) return families.firstOrNull { it.code == "FA0025" || it.code == "FA0026" } ?: first
+        if (c.contains("MOTO")) return families.firstOrNull { it.code == "FA0029" || it.code == "FA0030" || it.code == "FA0031" } ?: first
+        if (c.contains("HUILE") || c.contains("LUB")) return families.firstOrNull { it.code == "FA0024" || it.code == "FA0023" || it.code == "FA0028" } ?: first
+
+        // 5. Famille dynamique
+        return ProductFamilyInfo(c.replace(Regex("\\s+"), "_"), rawCodeOrLabel.trim(), "🏷️", "fam_dyn_" + c.replace(Regex("\\s+"), "_"))
     }
 }
 
@@ -206,6 +251,7 @@ data class Order(
     val modeExpedition: String = "Transport Bardahl",
     val remarque: String = "",
     val promoNote: String = "",
+    val selectedPromoId: String = "AUTO",
     val remisePercent: Double = 0.0,
     val remiseMontant: Double = 0.0,
     val voucherDiscount: Double = 0.0,
@@ -279,8 +325,8 @@ data class Promotion(
     val voucherAmount: Double = 0.0,
     val unitPrice: Double? = null,
     val isActive: Boolean = true,
-    val startDate: String = "2026-01-01",
-    val endDate: String = "2026-12-31"
+    val startDate: String = "",
+    val endDate: String = ""
 )
 
 data class AppliedPromotionInfo(
@@ -345,6 +391,7 @@ data class Devis(
     val modeExpedition: String = "Transport Bardahl",
     val remarque: String = "",
     val promoNote: String? = null,
+    val selectedPromoId: String = "AUTO",
     val remisePercent: Double = 0.0,
     val remiseMontant: Double = 0.0,
     val voucherDiscount: Double = 0.0,

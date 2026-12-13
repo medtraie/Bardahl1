@@ -591,7 +591,7 @@ export function rowToProduct(row) {
     packaging: row.packaging || `Carton de ${unitsPerBox}`,
     unitsPerBox: unitsPerBox,
     priceTtc: parseFloat(row.unit_price_ttc || 0),
-    stock: parseInt(row.stock_quantity || 100, 10),
+    stock: (row.stock_quantity !== null && row.stock_quantity !== undefined && !Number.isNaN(parseInt(row.stock_quantity, 10))) ? Math.max(0, parseInt(row.stock_quantity, 10)) : 0,
     category: category,
     isActive: row.is_active !== false,
   }
@@ -633,7 +633,7 @@ export async function dbAddProduct(p) {
       packaging: p.packaging || `Carton de ${unitsPerBox}`,
       unit_price_ttc: parseFloat(p.priceTtc) || 0,
       tva_rate: 20,
-      stock_quantity: parseInt(p.stock, 10) || 100,
+      stock_quantity: (p.stock !== null && p.stock !== undefined && p.stock !== '' && !Number.isNaN(parseInt(p.stock, 10))) ? Math.max(0, parseInt(p.stock, 10)) : 0,
       unit: p.unit || 'Bidon',
       is_active: p.isActive !== false,
       technical_specs: JSON.stringify(specs)
@@ -669,7 +669,7 @@ export async function dbUpdateProduct(p) {
       packaging: p.packaging || `Carton de ${unitsPerBox}`,
       unit_price_ttc: parseFloat(p.priceTtc) || 0,
       tva_rate: 20,
-      stock_quantity: parseInt(p.stock, 10) || 100,
+      stock_quantity: (p.stock !== null && p.stock !== undefined && p.stock !== '' && !Number.isNaN(parseInt(p.stock, 10))) ? Math.max(0, parseInt(p.stock, 10)) : 0,
       is_active: p.isActive !== false,
       technical_specs: JSON.stringify(specs)
     }

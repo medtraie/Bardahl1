@@ -542,7 +542,7 @@ fun OrderCreateScreen(
             selectedPaymentMethod = o.paymentMethod
             selectedModeExpedition = o.modeExpedition
             remarqueInput = o.remarque
-            selectedPromoId = "AUTO"
+            selectedPromoId = o.selectedPromoId.ifBlank { "AUTO" }
             selectedClient = clients.find { it.id == o.clientId || it.companyName.equals(o.clientName, ignoreCase = true) }
             if (o.remisePercent > 0.0) {
                 globalRemisePercentStr = o.remisePercent.toString()
@@ -551,8 +551,8 @@ fun OrderCreateScreen(
                 globalRemiseMontantStr = o.remiseMontant.toString()
             }
 
-            // CMD-01 & CMD-02: Separate distinct gifts and attach unitsPerBox and packaging
-            val distinctGiftLines = o.items.filter {
+            // CMD-01 & CMD-02: Separate distinct gifts unless mode NONE (preserve manual gifts)
+            val distinctGiftLines = if (o.selectedPromoId == "NONE") emptyList() else o.items.filter {
                 (it.quantity == 0 || it.unitPriceTtc == 0.0) &&
                 (it.freeQuantity > 0 || it.promoTag.contains("Offert", ignoreCase = true) || it.promoTag.contains("Cadeau", ignoreCase = true))
             }
@@ -583,15 +583,23 @@ fun OrderCreateScreen(
         )
     }
 
-    // Global Financial Calculations (Free units are 0 DH)
-    val grossTotalTtc = selectedItems.sumOf { it.unitPriceTtc * it.quantity }
-    val manualLineDiscountAmount = selectedItems.sumOf { item ->
-        if (item.discountPercentage > 0.0) (item.unitPriceTtc * item.quantity) * (item.discountPercentage / 100.0) else 0.0
-    }
+    // Global Financial Calculations (Free units are 0 DH + Tarif dégressif Type 5)
+    val grossTotalTtc = selectedItems.mapIndexed { idx, item ->
+        val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+        val effectiveUnitPrice = if (promoUnitPrice != null && !item.isPriceModified) promoUnitPrice else item.unitPriceTtc
+        effectiveUnitPrice * item.quantity
+    }.sum()
+    val manualLineDiscountAmount = selectedItems.mapIndexed { idx, item ->
+        val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+        val effectiveUnitPrice = if (promoUnitPrice != null && !item.isPriceModified) promoUnitPrice else item.unitPriceTtc
+        if (item.discountPercentage > 0.0) (effectiveUnitPrice * item.quantity) * (item.discountPercentage / 100.0) else 0.0
+    }.sum()
     val autoLinePromoDiscountAmount = selectedItems.mapIndexed { idx, item ->
         if (item.discountPercentage > 0.0) 0.0 else {
+            val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+            val effectiveUnitPrice = if (promoUnitPrice != null && !item.isPriceModified) promoUnitPrice else item.unitPriceTtc
             val pct = promoAnalysis.lineDiscounts[idx] ?: 0.0
-            (item.unitPriceTtc * item.quantity) * (pct / 100.0)
+            (effectiveUnitPrice * item.quantity) * (pct / 100.0)
         }
     }.sum()
     val promoDiscountAmount = autoLinePromoDiscountAmount
@@ -613,15 +621,9 @@ fun OrderCreateScreen(
     val totalHt = netTotalTtc / 1.20
     val totalTva = netTotalTtc - totalHt
 
+    // PROMO-ALL-02 : appartenance à la famille par code famille exact (identique Web)
     val isProductInPromoFamily: (Product, Promotion) -> Boolean = { prod, promo ->
-        if (promo.targetType != PromoTargetType.FAMILY) false
-        else {
-            val famList = PromotionEngine.getTargetFamilyList(promo)
-                .map { PromotionEngine.normalizeFamily(it) }
-                .filter { it.isNotBlank() }
-            val prodFam = PromotionEngine.normalizeFamily(prod.categoryId)
-            famList.any { it == prodFam }
-        }
+        PromotionEngine.productBelongsToPromoFamily(prod, promo)
     }
 
     val applyPromotionToOrder: (Promotion) -> Unit = { promo ->
@@ -1093,25 +1095,28 @@ fun OrderCreateScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // PRIX-01: Bouton interactif pour modifier le prix unitaire TTC
+                                    // PRIX-01 + NEW-03: Bouton interactif pour modifier le prix unitaire TTC (ou tarif dégressif Type 5)
+                                    val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+                                    val isDegressifApplied = promoUnitPrice != null && !item.isPriceModified
+                                    val effectiveUnitPrice = if (isDegressifApplied) promoUnitPrice!! else item.unitPriceTtc
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(Color(0xFF2B313E))
-                                            .border(1.dp, BardahlYellow.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                            .background(if (isDegressifApplied) StatusDelivered.copy(alpha = 0.16f) else Color(0xFF2B313E))
+                                            .border(1.dp, if (isDegressifApplied) StatusDelivered else BardahlYellow.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
                                             .clickable {
                                                 itemIndexToEditPrice = idx
-                                                tempPriceInput = if (item.unitPriceTtc % 1.0 == 0.0) item.unitPriceTtc.toInt().toString() else item.unitPriceTtc.toString()
+                                                tempPriceInput = if (effectiveUnitPrice % 1.0 == 0.0) effectiveUnitPrice.toInt().toString() else effectiveUnitPrice.toString()
                                             }
                                             .padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Icon(Icons.Default.Edit, contentDescription = null, tint = BardahlYellow, modifier = Modifier.size(12.dp))
+                                            Icon(Icons.Default.Edit, contentDescription = null, tint = if (isDegressifApplied) StatusDelivered else BardahlYellow, modifier = Modifier.size(12.dp))
                                             Text(
-                                                text = "${String.format(java.util.Locale.US, "%.2f", item.unitPriceTtc)} DH TTC",
+                                                text = "${String.format(java.util.Locale.US, "%.2f", effectiveUnitPrice)} DH TTC" + (if (isDegressifApplied) " (Dégressif)" else ""),
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = BardahlYellow
+                                                color = if (isDegressifApplied) StatusDelivered else BardahlYellow
                                             )
                                         }
                                     }
@@ -1289,10 +1294,12 @@ fun OrderCreateScreen(
 
                                 Spacer(modifier = Modifier.height(6.dp))
 
-                                // Row 4: Remise % et Montant Net Ligne TTC (NEW-01 + PROMO-MOB-01)
+                                // Row 4: Remise % et Montant Net Ligne TTC (NEW-01 + PROMO-MOB-01 + NEW-03)
+                                val rowPromoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+                                val rowEffectiveUnitPrice = if (rowPromoUnitPrice != null && !item.isPriceModified) rowPromoUnitPrice else item.unitPriceTtc
                                 val autoPromoDiscount = promoAnalysis.lineDiscounts[idx] ?: 0.0
                                 val effectiveDiscountPct = if (item.discountPercentage > 0.0) item.discountPercentage else autoPromoDiscount
-                                val effectiveLineTotalTtc = (item.unitPriceTtc * item.quantity) * (1.0 - effectiveDiscountPct / 100.0)
+                                val effectiveLineTotalTtc = (rowEffectiveUnitPrice * item.quantity) * (1.0 - effectiveDiscountPct / 100.0)
                                 val isAutoPromoDiscount = item.discountPercentage == 0.0 && autoPromoDiscount > 0.0
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1513,7 +1520,7 @@ fun OrderCreateScreen(
                 // PROMO-ALL-02: Sélecteur manuel de produit filtré par famille lorsqu'une promotion Famille est sélectionnée
                 val selectedOrderPromoObj = promotions.find { it.id == selectedPromoId }
                 if (selectedOrderPromoObj != null && selectedOrderPromoObj.targetType == PromoTargetType.FAMILY) {
-                    val familyProducts = products.filter { isProductInPromoFamily(it, selectedOrderPromoObj) }
+                    val familyProducts = PromotionEngine.productsForFamilyPromo(products, selectedOrderPromoObj)
                     val famList = PromotionEngine.getTargetFamilyList(selectedOrderPromoObj)
                     val famLabel = if (famList.isNotEmpty()) famList.joinToString(", ") else (selectedOrderPromoObj.targetFamily ?: "Famille")
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1719,7 +1726,7 @@ fun OrderCreateScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             conflict.options.forEach { opt ->
-                                val isChosen = (commercialPromoChoices[conflict.targetKey] ?: conflict.options.first().promo.id) == opt.promo.id
+                                val isChosen = (conflict.chosenPromoId ?: commercialPromoChoices[conflict.targetKey] ?: conflict.options.first().promo.id) == opt.promo.id
                                 FilterChip(
                                     selected = isChosen,
                                     onClick = {
@@ -1969,6 +1976,19 @@ fun OrderCreateScreen(
                         val commIdToUse = if (currentUser?.role == UserRole.ADMIN) "e7fa1dfe-4bfc-49fb-82a6-142e4724942c" else commercialId
                         val commNameToUse = if (currentUser?.role == UserRole.ADMIN) "Créé par Administrateur" else commercialName
 
+                        // PROMO-ALL-02 : contrôle d'appartenance à la famille avant validation
+                        val manualFamilyPromo = promotions.find { it.id == selectedPromoId && it.targetType == PromoTargetType.FAMILY }
+                        if (manualFamilyPromo != null) {
+                            val outside = selectedItems.filter { it.promoTag == manualFamilyPromo.name }.filter { itm ->
+                                val prod = products.find { p -> p.id == itm.productId || p.reference == itm.productReference }
+                                !isProductInPromoFamily(prod ?: return@filter true, manualFamilyPromo)
+                            }
+                            if (outside.isNotEmpty()) {
+                                Toast.makeText(context, "Refusé : ${outside.joinToString(", ") { it.productReference }} n'appartient pas à la famille de la promotion « ${manualFamilyPromo.name} ».", Toast.LENGTH_LONG).show()
+                                return@Button
+                            }
+                        }
+
                         // CMD-01 & LIG-01 & LIG-03 & PROMO-MOB-01: Conserver ou recalculer la quantité gratuite et la remise
                         val finalPurchasedItems = selectedItems.mapIndexed { idx, item ->
                             val promoDiscount = promoAnalysis.lineDiscounts[idx] ?: 0.0
@@ -1983,7 +2003,9 @@ fun OrderCreateScreen(
                             } else {
                                 0
                             }
-                            item.copy(discountPercentage = finalPct, freeQuantity = effectiveFree)
+                            val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+                            val effectiveUnitPrice = if (promoUnitPrice != null && !item.isPriceModified) promoUnitPrice else item.unitPriceTtc
+                            item.copy(unitPriceTtc = effectiveUnitPrice, discountPercentage = finalPct, freeQuantity = effectiveFree)
                         }
 
                         // CMD-01: Cleanly replace previous gifts rather than accumulating
@@ -1995,7 +2017,7 @@ fun OrderCreateScreen(
                         val autoPromoSummary = if (promoAnalysis.appliedPromotions.isNotEmpty()) {
                             promoAnalysis.appliedPromotions.joinToString(" | ") { it.name + (if (it.discountPercent > 0) " (${it.discountPercent.toInt()}%)" else "") + (if (it.giftSummary != null) " [${it.giftSummary}]" else "") + (if (it.voucherAmount > 0) " [Bon -${it.voucherAmount.toInt()} DH]" else "") }
                         } else ""
-                        val finalPromoNote = autoPromoSummary
+                        val finalPromoNote = if (selectedPromoId == "NONE") "" else autoPromoSummary
 
                         // PRIX-01: Anormal price detection
                         val isPriceAnormal = combinedItems.any { item ->
@@ -2017,6 +2039,7 @@ fun OrderCreateScreen(
                                 modeExpedition = selectedModeExpedition,
                                 remarque = remarqueInput,
                                 promoNote = finalPromoNote,
+                                selectedPromoId = selectedPromoId,
                                 remisePercent = globalRemisePercent,
                                 remiseMontant = globalRemiseMontant,
                                 voucherDiscount = voucherDiscount,
@@ -2045,6 +2068,7 @@ fun OrderCreateScreen(
                                 modeExpedition = selectedModeExpedition,
                                 remarque = remarqueInput,
                                 promoNote = finalPromoNote,
+                                selectedPromoId = selectedPromoId,
                                 remisePercent = globalRemisePercent,
                                 remiseMontant = globalRemiseMontant,
                                 voucherDiscount = voucherDiscount,

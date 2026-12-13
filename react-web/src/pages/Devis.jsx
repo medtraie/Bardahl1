@@ -533,7 +533,9 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
     let linesDiscount = 0
 
     selectedProducts.forEach((it, idx) => {
-      const lineBrut = (it.qty || 0) * (it.priceTtc || 0)
+      const promoUnitPrice = promoAnalysis.appliedUnitPrices && promoAnalysis.appliedUnitPrices[idx] !== undefined ? promoAnalysis.appliedUnitPrices[idx] : null
+      const effectiveUnitPrice = (promoUnitPrice !== null && !it.isPriceModified) ? promoUnitPrice : (parseFloat(it.priceTtc) || 0)
+      const lineBrut = (it.qty || 0) * effectiveUnitPrice
       const promoDiscount = promoAnalysis.lineDiscounts && promoAnalysis.lineDiscounts[idx] ? promoAnalysis.lineDiscounts[idx] : 0
       const parsedRemise = parsePercent(it.remisePercent !== undefined && it.remisePercent !== '' ? it.remisePercent : it.remise)
       const hasManualOverride = parsedRemise !== null && parsedRemise > 0
@@ -578,6 +580,19 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
       return
     }
 
+    // PROMO-ALL-02 : contrôle d'appartenance à la famille de la promotion avant validation
+    const manualFamilyPromo = promotions.find(p => p.id === selectedPromoId && p.targetType === 'FAMILY')
+    if (manualFamilyPromo) {
+      const outside = selectedProducts.filter(sp => sp.promoTag === manualFamilyPromo.name).filter(sp => {
+        const prod = products.find(p => p.id === sp.productId || p.reference === sp.reference)
+        return !prod || !isProductInPromoFamily(prod, manualFamilyPromo)
+      })
+      if (outside.length > 0) {
+        alert(`Refusé : ${outside.map(o => o.reference).join(', ')} n'appartient pas à la famille liée à la promotion « ${manualFamilyPromo.name} ».`)
+        return
+      }
+    }
+
     const clientName = matchedClient.companyName || 'Client Bardahl'
     const clientIce = matchedClient.ice || ''
     const clientCity = matchedClient.city || ''
@@ -607,8 +622,11 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
           earnedFreeUnits = sp.qtyGratuit
         }
 
+        const promoUnitPrice = promoAnalysis.appliedUnitPrices && promoAnalysis.appliedUnitPrices[idx] !== undefined ? promoAnalysis.appliedUnitPrices[idx] : null
+        const effectiveUnitPrice = (promoUnitPrice !== null && !sp.isPriceModified) ? promoUnitPrice : (parseFloat(sp.priceTtc) || 0)
         return {
           ...sp,
+          priceTtc: effectiveUnitPrice,
           qtyGratuit: earnedFreeUnits,
           remise: finalRemise,
           remisePercent: sp.remisePercent !== undefined && sp.remisePercent !== '' ? sp.remisePercent : (finalRemise > 0 ? String(finalRemise) : ''),
@@ -1754,11 +1772,14 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
                         </tr>
                       ) : (
                         selectedProducts.map((item, idx) => {
+                          const promoUnitPrice = promoAnalysis.appliedUnitPrices && promoAnalysis.appliedUnitPrices[idx] !== undefined ? promoAnalysis.appliedUnitPrices[idx] : null
+                          const effectiveUnitPrice = (promoUnitPrice !== null && !item.isPriceModified) ? promoUnitPrice : (parseFloat(item.priceTtc) || 0)
+                          const isDegressifApplied = promoUnitPrice !== null && !item.isPriceModified
                           const promoDiscount = promoAnalysis.lineDiscounts && promoAnalysis.lineDiscounts[idx] ? promoAnalysis.lineDiscounts[idx] : 0
                           const parsedRemise = parsePercent(item.remisePercent !== undefined && item.remisePercent !== '' ? item.remisePercent : item.remise)
                           const hasManualOverride = parsedRemise !== null && parsedRemise > 0
                           const currentRemise = hasManualOverride ? parsedRemise : promoDiscount
-                          const lineGross = (parseFloat(item.priceTtc) || 0) * (parseInt(item.qty, 10) || 0)
+                          const lineGross = effectiveUnitPrice * (parseInt(item.qty, 10) || 0)
                           const lineDiscountVal = lineGross * (currentRemise / 100)
                           const lineNet = Math.max(0, lineGross - lineDiscountVal)
                           const upb = item.unitsPerBox || item.unitsPerCarton || 1
@@ -2064,16 +2085,16 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
                   <input
                     type="text"
                     inputMode="decimal"
-                    value={item.customPriceStr !== undefined ? item.customPriceStr : item.priceTtc}
+                    value={item.customPriceStr !== undefined ? item.customPriceStr : effectiveUnitPrice}
                     onChange={e => handlePriceChange(idx, e.target.value)}
                     style={{
                       width: '65px',
                       height: '26px',
                       textAlign: 'right',
-                      background: '#0D0F12',
-                      border: '1px solid rgba(255, 208, 0, 0.4)',
+                      background: isDegressifApplied ? 'rgba(52, 199, 89, 0.14)' : '#0D0F12',
+                      border: isDegressifApplied ? '1px solid #34C759' : '1px solid rgba(255, 208, 0, 0.4)',
                       borderRadius: '6px',
-                      color: '#FFFFFF',
+                      color: isDegressifApplied ? '#34C759' : '#FFFFFF',
                       fontWeight: '800',
                       fontSize: '12px',
                       padding: '0 4px',
@@ -2083,6 +2104,11 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
                   />
                   <span style={{ fontSize: '11px', fontWeight: '700', color: 'var(--text-secondary)' }}>DH</span>
                 </div>
+                {isDegressifApplied && (
+                  <div style={{ fontSize: '9px', color: '#34C759', fontWeight: '800', marginTop: '2px' }}>
+                    Tarif dégressif
+                  </div>
+                )}
               </td>
 
               {/* Remise (%) avec décimales et alerte override */}
@@ -2819,7 +2845,7 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
                         </span>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                           {conf.options.map(opt => {
-                            const isChosen = (commercialPromoChoices[conf.targetKey] || conf.options[0].promo.id) === opt.promo.id
+                            const isChosen = (conf.chosenPromoId || commercialPromoChoices[conf.targetKey] || conf.options[0].promo.id) === opt.promo.id
                             return (
                               <button
                                 key={opt.promo.id}

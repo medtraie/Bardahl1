@@ -866,15 +866,20 @@ export default function Orders({ openWizardTrigger }) {
     return evaluatePromotions(selectedProducts, products, promotions, commercialPromoChoices, selectedPromoId)
   }, [selectedProducts, products, promotions, commercialPromoChoices, selectedPromoId])
 
-  // Financial Calculations per Product Line (Remise Commerciale par produit)
-  const grossTotalTtc = selectedProducts.reduce((sum, item) => sum + (item.priceTtc * item.qty), 0)
+  // Financial Calculations per Product Line (Remise Commerciale par produit + Tarif dégressif Type 5)
+  const getEffectiveOrderUnitPrice = (item, idx) => {
+    const promoUnitPrice = promoAnalysis.appliedUnitPrices && promoAnalysis.appliedUnitPrices[idx] !== undefined ? promoAnalysis.appliedUnitPrices[idx] : null
+    return (promoUnitPrice !== null && !item.isPriceModified) ? promoUnitPrice : (parseFloat(item.priceTtc) || 0)
+  }
+
+  const grossTotalTtc = selectedProducts.reduce((sum, item, idx) => sum + (getEffectiveOrderUnitPrice(item, idx) * item.qty), 0)
 
   // Total discounts from individual product lines with decimal comma/dot support (§ 8)
   const totalLineDiscountAmount = selectedProducts.reduce((sum, item, idx) => {
     const promoDiscount = promoAnalysis.lineDiscounts && promoAnalysis.lineDiscounts[idx] ? promoAnalysis.lineDiscounts[idx] : 0
     const parsedRemise = parsePercent(item.remisePercent)
     const finalPct = (parsedRemise !== null && parsedRemise > 0) ? parsedRemise : promoDiscount
-    return sum + ((item.priceTtc * item.qty) * (finalPct / 100))
+    return sum + ((getEffectiveOrderUnitPrice(item, idx) * item.qty) * (finalPct / 100))
   }, 0)
 
   // Voucher discount (either from Type 3 promo or explicit manual voucher)
@@ -929,6 +934,19 @@ export default function Orders({ openWizardTrigger }) {
       return
     }
 
+    // PROMO-ALL-02 : contrôle d'appartenance à la famille de la promotion avant validation
+    const manualFamilyPromo = promotions.find(p => p.id === selectedPromoId && p.targetType === 'FAMILY')
+    if (manualFamilyPromo) {
+      const outside = selectedProducts.filter(sp => sp.promoTag === manualFamilyPromo.name).filter(sp => {
+        const prod = products.find(p => p.id === sp.productId || p.reference === sp.reference)
+        return !prod || !isProductInPromoFamily(prod, manualFamilyPromo)
+      })
+      if (outside.length > 0) {
+        alert(`Refusé : ${outside.map(o => o.reference).join(', ')} n'appartient pas à la famille liée à la promotion « ${manualFamilyPromo.name} ».`)
+        return
+      }
+    }
+
     const client = clients.find(c => c.id === selectedClient)
 
     // Build combined items list strictly respecting promotion rules (LIG-01, LIG-02, LIG-03)
@@ -957,8 +975,10 @@ export default function Orders({ openWizardTrigger }) {
           earnedFreeUnits = sp.qtyGratuit
         }
 
+        const effectiveUnitPrice = getEffectiveOrderUnitPrice(sp, idx)
         return {
           ...sp,
+          priceTtc: effectiveUnitPrice,
           qtyGratuit: earnedFreeUnits,
           remisePercent: finalPct,
           promoDiscountPercent: promoDiscount,
@@ -2693,11 +2713,14 @@ export default function Orders({ openWizardTrigger }) {
                         </tr>
                       ) : (
                         selectedProducts.map((item, idx) => {
+                          const promoUnitPrice = promoAnalysis.appliedUnitPrices && promoAnalysis.appliedUnitPrices[idx] !== undefined ? promoAnalysis.appliedUnitPrices[idx] : null
+                          const effectiveUnitPrice = (promoUnitPrice !== null && !item.isPriceModified) ? promoUnitPrice : (parseFloat(item.priceTtc) || 0)
+                          const isDegressifApplied = promoUnitPrice !== null && !item.isPriceModified
                           const promoDiscount = promoAnalysis.lineDiscounts && promoAnalysis.lineDiscounts[idx] ? promoAnalysis.lineDiscounts[idx] : 0
                           const parsedRemise = parsePercent(item.remisePercent)
                           const hasManualOverride = parsedRemise !== null && parsedRemise > 0
                           const currentRemise = hasManualOverride ? parsedRemise : promoDiscount
-                          const lineGross = item.priceTtc * item.qty
+                          const lineGross = effectiveUnitPrice * item.qty
                           const lineDiscountVal = lineGross * (currentRemise / 100)
                           const lineNet = Math.max(0, lineGross - lineDiscountVal)
                           const upb = item.unitsPerBox || 1
@@ -3004,16 +3027,16 @@ export default function Orders({ openWizardTrigger }) {
                                   <input
                                     type="text"
                                     inputMode="decimal"
-                                    value={item.customPriceStr !== undefined ? item.customPriceStr : item.priceTtc}
+                                    value={item.customPriceStr !== undefined ? item.customPriceStr : effectiveUnitPrice}
                                     onChange={e => handlePriceChange(idx, e.target.value)}
                                     style={{
                                       width: '65px',
                                       height: '26px',
                                       textAlign: 'right',
-                                      background: '#0D0F12',
-                                      border: '1px solid rgba(255, 208, 0, 0.4)',
+                                      background: isDegressifApplied ? 'rgba(52, 199, 89, 0.14)' : '#0D0F12',
+                                      border: isDegressifApplied ? '1px solid #34C759' : '1px solid rgba(255, 208, 0, 0.4)',
                                       borderRadius: '6px',
-                                      color: '#FFFFFF',
+                                      color: isDegressifApplied ? '#34C759' : '#FFFFFF',
                                       fontWeight: '800',
                                       fontSize: '12px',
                                       padding: '0 4px',
@@ -3023,6 +3046,11 @@ export default function Orders({ openWizardTrigger }) {
                                   />
                                   <span style={{ fontSize: '11px', fontWeight: '700', color: 'var(--text-secondary)' }}>DH</span>
                                 </div>
+                                {isDegressifApplied && (
+                                  <div style={{ fontSize: '9px', color: '#34C759', fontWeight: '800', marginTop: '2px' }}>
+                                    Tarif dégressif
+                                  </div>
+                                )}
                               </td>
 
                               {/* § 8 & § 9 & § 18.4 : Remise Commerciale (%) acceptant les décimales avec virgule ou point + Alerte manuelle vs promo */}
@@ -3774,7 +3802,7 @@ export default function Orders({ openWizardTrigger }) {
                         </span>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                           {conf.options.map(opt => {
-                            const isChosen = (commercialPromoChoices[conf.targetKey] || conf.options[0].promo.id) === opt.promo.id
+                            const isChosen = (conf.chosenPromoId || commercialPromoChoices[conf.targetKey] || conf.options[0].promo.id) === opt.promo.id
                             return (
                               <button
                                 key={opt.promo.id}

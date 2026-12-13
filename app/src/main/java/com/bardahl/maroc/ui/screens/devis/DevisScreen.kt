@@ -876,7 +876,9 @@ fun CreateDevisDialog(
     val currentUser = (authState as? AuthState.Success)?.user
 
     val promotions by orderViewModel.promotions.collectAsState()
-    var selectedPromoId by remember { mutableStateOf("AUTO") }
+    var selectedPromoId by remember(initialDevis) {
+        mutableStateOf(initialDevis?.selectedPromoId?.ifBlank { "AUTO" } ?: "AUTO")
+    }
 
     val suggestedDevisNumber = remember(existingDevis, initialDevis) {
         initialDevis?.devisNumber ?: com.bardahl.maroc.util.NumberGenerator.getNextDevisNumber(existingDevis)
@@ -910,9 +912,13 @@ fun CreateDevisDialog(
 
     var remarque by remember(initialDevis) { mutableStateOf(initialDevis?.remarque ?: "") }
     val initialPurchasedItems = remember(initialDevis, products) {
+        val preserveAll = initialDevis?.selectedPromoId == "NONE"
         (initialDevis?.items ?: emptyList()).filter { item ->
-            val isGiftOnly = (item.quantity == 0 || item.unitPriceTtc == 0.0 || item.promoTag.contains("Offert", ignoreCase = true) || item.promoTag.contains("Cadeau", ignoreCase = true)) && item.freeQuantity > 0
-            !isGiftOnly
+            if (preserveAll) true
+            else {
+                val isGiftOnly = (item.quantity == 0 || item.unitPriceTtc == 0.0 || item.promoTag.contains("Offert", ignoreCase = true) || item.promoTag.contains("Cadeau", ignoreCase = true)) && item.freeQuantity > 0
+                !isGiftOnly
+            }
         }.map { item ->
             val catProd = products.find { it.id == item.productId || it.reference == item.productReference }
             val resolvedUpb = catProd?.unitsPerBox ?: item.unitsPerBox.coerceAtLeast(1)
@@ -969,26 +975,26 @@ fun CreateDevisDialog(
     }
 
     val totalLineDiscountAmount = selectedProductsList.mapIndexed { idx, itm ->
+        val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+        val effectiveUnitPrice = if (promoUnitPrice != null && !itm.isPriceModified) promoUnitPrice else itm.unitPriceTtc
         val promoDiscount = promoAnalysis.lineDiscounts[idx] ?: 0.0
         val finalPct = if (itm.discountPercentage > 0.0) itm.discountPercentage else promoDiscount
-        (itm.unitPriceTtc * itm.quantity) * (finalPct / 100.0)
+        (effectiveUnitPrice * itm.quantity) * (finalPct / 100.0)
     }.sum()
 
     val voucherDiscount = promoAnalysis.voucherDiscount
-    val grossTotalTtc = selectedProductsList.sumOf { it.unitPriceTtc * it.quantity }
+    val grossTotalTtc = selectedProductsList.mapIndexed { idx, itm ->
+        val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+        val effectiveUnitPrice = if (promoUnitPrice != null && !itm.isPriceModified) promoUnitPrice else itm.unitPriceTtc
+        effectiveUnitPrice * itm.quantity
+    }.sum()
     val totalTtc = (grossTotalTtc - totalLineDiscountAmount - voucherDiscount).coerceAtLeast(0.0)
     val totalHt = totalTtc / 1.20
     val totalTva = totalTtc - totalHt
 
+    // PROMO-ALL-02 : appartenance à la famille par code famille exact (identique Web)
     val isProductInPromoFamily: (Product, Promotion) -> Boolean = { prod, promo ->
-        if (promo.targetType != PromoTargetType.FAMILY) false
-        else {
-            val famList = com.bardahl.maroc.util.PromotionEngine.getTargetFamilyList(promo)
-                .map { com.bardahl.maroc.util.PromotionEngine.normalizeFamily(it) }
-                .filter { it.isNotBlank() }
-            val prodFam = com.bardahl.maroc.util.PromotionEngine.normalizeFamily(prod.categoryId)
-            famList.any { it == prodFam }
-        }
+        com.bardahl.maroc.util.PromotionEngine.productBelongsToPromoFamily(prod, promo)
     }
 
     val applyPromotionToDevis: (Promotion) -> Unit = { promo ->
@@ -1645,25 +1651,28 @@ fun CreateDevisDialog(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        // PRIX-01: Bouton interactif pour modifier le prix unitaire TTC
+                                        // PRIX-01 + NEW-03: Bouton interactif pour modifier le prix unitaire TTC (ou tarif dégressif Type 5)
+                                        val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+                                        val isDegressifApplied = promoUnitPrice != null && !item.isPriceModified
+                                        val effectiveUnitPrice = if (isDegressifApplied) promoUnitPrice!! else item.unitPriceTtc
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(Color(0xFF2B313E))
-                                                .border(1.dp, BardahlYellow.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                                .background(if (isDegressifApplied) StatusDelivered.copy(alpha = 0.16f) else Color(0xFF2B313E))
+                                                .border(1.dp, if (isDegressifApplied) StatusDelivered else BardahlYellow.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
                                                 .clickable {
                                                     itemIndexToEditPrice = idx
-                                                    tempPriceInput = if (item.unitPriceTtc % 1.0 == 0.0) item.unitPriceTtc.toInt().toString() else item.unitPriceTtc.toString()
+                                                    tempPriceInput = if (effectiveUnitPrice % 1.0 == 0.0) effectiveUnitPrice.toInt().toString() else effectiveUnitPrice.toString()
                                                 }
                                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Icon(Icons.Default.Edit, contentDescription = null, tint = BardahlYellow, modifier = Modifier.size(11.dp))
+                                                Icon(Icons.Default.Edit, contentDescription = null, tint = if (isDegressifApplied) StatusDelivered else BardahlYellow, modifier = Modifier.size(11.dp))
                                                 Text(
-                                                    text = "${String.format(java.util.Locale.US, "%.2f", item.unitPriceTtc)} DH TTC",
+                                                    text = "${String.format(java.util.Locale.US, "%.2f", effectiveUnitPrice)} DH TTC" + (if (isDegressifApplied) " (Dégressif)" else ""),
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = BardahlYellow
+                                                    color = if (isDegressifApplied) StatusDelivered else BardahlYellow
                                                 )
                                             }
                                         }
@@ -1841,10 +1850,12 @@ fun CreateDevisDialog(
 
                                     Spacer(modifier = Modifier.height(6.dp))
 
-                                    // Row 4: Remise % et Total ligne TTC (NEW-01 + PROMO-MOB-01: refléter la remise promo auto si aucune remise manuelle)
+                                    // Row 4: Remise % et Total ligne TTC (NEW-01 + PROMO-MOB-01 + NEW-03)
+                                    val rowPromoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+                                    val rowEffectiveUnitPrice = if (rowPromoUnitPrice != null && !item.isPriceModified) rowPromoUnitPrice else item.unitPriceTtc
                                     val autoPromoDiscount = promoAnalysis.lineDiscounts[idx] ?: 0.0
                                     val effectiveDiscountPct = if (item.discountPercentage > 0.0) item.discountPercentage else autoPromoDiscount
-                                    val effectiveLineTotalTtc = (item.unitPriceTtc * item.quantity) * (1.0 - effectiveDiscountPct / 100.0)
+                                    val effectiveLineTotalTtc = (rowEffectiveUnitPrice * item.quantity) * (1.0 - effectiveDiscountPct / 100.0)
                                     val isAutoPromoDiscount = item.discountPercentage == 0.0 && autoPromoDiscount > 0.0
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -2072,7 +2083,7 @@ fun CreateDevisDialog(
 
                         // PROMO-ALL-02: Sélecteur manuel de produit filtré par famille lorsqu'une promotion Famille est sélectionnée
                         if (selectedPromoObj != null && selectedPromoObj.targetType == PromoTargetType.FAMILY) {
-                            val familyProducts = products.filter { isProductInPromoFamily(it, selectedPromoObj) }
+                            val familyProducts = com.bardahl.maroc.util.PromotionEngine.productsForFamilyPromo(products, selectedPromoObj)
                             val famList = com.bardahl.maroc.util.PromotionEngine.getTargetFamilyList(selectedPromoObj)
                             val famLabel = if (famList.isNotEmpty()) famList.joinToString(", ") else (selectedPromoObj.targetFamily ?: "Famille")
                             Spacer(modifier = Modifier.height(10.dp))
@@ -2268,17 +2279,10 @@ fun CreateDevisDialog(
                                     val targetProds = if (chosenPromo.targetType == PromoTargetType.FAMILY) {
                                         val inCart = selectedProductsList.filter { sp ->
                                             val meta = products.find { it.id == sp.productId || it.reference == sp.productReference }
-                                            val fam = com.bardahl.maroc.util.PromotionEngine.normalizeFamily(meta?.categoryId)
-                                            famList.any { f -> com.bardahl.maroc.util.PromotionEngine.normalizeFamily(f) == fam }
+                                            com.bardahl.maroc.util.PromotionEngine.categoryMatchesFamilies(meta?.categoryId, famList)
                                         }
-                                        if (inCart.isNotEmpty()) {
-                                            inCart.mapNotNull { sp -> products.find { it.id == sp.productId || it.reference == sp.productReference } }
-                                        } else {
-                                            products.filter { p ->
-                                                val fam = com.bardahl.maroc.util.PromotionEngine.normalizeFamily(p.categoryId)
-                                                famList.any { f -> com.bardahl.maroc.util.PromotionEngine.normalizeFamily(f) == fam }
-                                            }.take(3)
-                                        }
+                                        // PROMO-ALL-02 : aucun produit de la famille n'est proposé/présélectionné automatiquement
+                                        inCart.mapNotNull { sp -> products.find { it.id == sp.productId || it.reference == sp.productReference } }
                                     } else {
                                         val refs = if (chosenPromo.targetProductRefs.isNotEmpty()) chosenPromo.targetProductRefs else listOfNotNull(chosenPromo.targetProductRef)
                                         val matched = products.filter { p ->
@@ -2370,7 +2374,7 @@ fun CreateDevisDialog(
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         conflict.options.forEach { opt ->
-                                            val isChosen = (commercialPromoChoices[conflict.targetKey] ?: conflict.options.first().promo.id) == opt.promo.id
+                                            val isChosen = (conflict.chosenPromoId ?: commercialPromoChoices[conflict.targetKey] ?: conflict.options.first().promo.id) == opt.promo.id
                                             FilterChip(
                                                 selected = isChosen,
                                                 onClick = {
@@ -2465,8 +2469,24 @@ fun CreateDevisDialog(
                                 return@Button
                             }
 
+                            // PROMO-ALL-02 : contrôle d'appartenance à la famille avant validation
+                            val manualFamilyPromo = promotions.find { it.id == selectedPromoId && it.targetType == PromoTargetType.FAMILY }
+                            if (manualFamilyPromo != null) {
+                                val outside = validItems.filter { it.promoTag == manualFamilyPromo.name }.filter { itm ->
+                                    val prod = products.find { p -> p.id == itm.productId || p.reference == itm.productReference }
+                                    !isProductInPromoFamily(prod ?: return@filter true, manualFamilyPromo)
+                                }
+                                if (outside.isNotEmpty()) {
+                                    Toast.makeText(context, "Refusé : ${outside.joinToString(", ") { it.productReference }} n'appartient pas à la famille de la promotion « ${manualFamilyPromo.name} ».", Toast.LENGTH_LONG).show()
+                                    return@Button
+                                }
+                            }
+
                             // PROMO-01 & WEB-01: Conserver et inclure toutes les gratuités (auto & manuelles, multi-références)
-                            val finalPurchasedItems = validItems.mapIndexed { idx, item ->
+                            // (index d'origine conservé pour lire la bonne remise promo de chaque ligne)
+                            val finalPurchasedItems = selectedProductsList.withIndex()
+                                .filter { (_, itm) -> itm.quantity > 0 || itm.freeQuantity > 0 }
+                                .map { (idx, item) ->
                                 val promoDiscount = promoAnalysis.lineDiscounts[idx] ?: 0.0
                                 val finalPct = if (item.discountPercentage > 0.0) item.discountPercentage else promoDiscount
                                 val earnedFreeItem = promoAnalysis.freeItems.find { it.productId == item.productId || it.productReference == item.productReference }
@@ -2476,7 +2496,10 @@ fun CreateDevisDialog(
                                     isEditMode && item.quantity == item.initialQuantity && item.initialFreeQuantity > 0 -> item.initialFreeQuantity
                                     else -> 0
                                 }
+                                val promoUnitPrice = promoAnalysis.appliedUnitPrices[idx]
+                                val effectiveUnitPrice = if (promoUnitPrice != null && !item.isPriceModified) promoUnitPrice else item.unitPriceTtc
                                 item.copy(
+                                    unitPriceTtc = effectiveUnitPrice,
                                     discountPercentage = finalPct,
                                     freeQuantity = effectiveFree
                                 )
@@ -2515,7 +2538,8 @@ fun CreateDevisDialog(
                                 paymentMethod = paymentMethod,
                                 modeExpedition = modeExpedition,
                                 remarque = remarque,
-                                promoNote = autoPromoSummary,
+                                promoNote = if (selectedPromoId == "NONE") null else autoPromoSummary,
+                                selectedPromoId = selectedPromoId,
                                 remisePercent = initialDevis?.remisePercent ?: 0.0,
                                 remiseMontant = initialDevis?.remiseMontant ?: 0.0,
                                 voucherDiscount = voucherDiscount,
