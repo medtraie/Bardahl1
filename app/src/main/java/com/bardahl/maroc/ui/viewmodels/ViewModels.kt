@@ -420,13 +420,17 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
 
     fun createOrder(order: Order) {
         viewModelScope.launch {
-            val finalNum = if (order.orderNumber.isBlank()) com.bardahl.maroc.util.NumberGenerator.getNextOrderNumber(_orders.value) else order.orderNumber
+            val globalNums = try { supabaseService.fetchGlobalOrderNumbers() } catch (_: Throwable) { emptySet() }
+            val mergedOrdersForNum = _orders.value + globalNums.map { Order(orderNumber = it, commercialId = "", clientId = "", orderDate = "") }
+            val finalNum = if (order.orderNumber.isBlank() || order.orderNumber in globalNums) {
+                com.bardahl.maroc.util.NumberGenerator.getNextOrderNumber(mergedOrdersForNum)
+            } else order.orderNumber
             val finalizedOrder = order.copy(orderNumber = finalNum)
-            _orders.value = listOf(finalizedOrder) + _orders.value.filter { it.orderNumber != finalizedOrder.orderNumber }
+            _orders.value = listOf(finalizedOrder) + _orders.value.filter { it.id != finalizedOrder.id }
             orderRepository.saveOrder(finalizedOrder)
             try {
                 val remote = orderRepository.fetchRemoteOrdersDirectly()
-                val merged = (listOf(order) + remote).distinctBy { it.orderNumber }
+                val merged = (listOf(finalizedOrder) + remote).distinctBy { it.id }
                 _orders.value = merged
             } catch (e: Throwable) {
                 e.printStackTrace()
@@ -436,12 +440,12 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
 
     fun updateOrder(order: Order) {
         viewModelScope.launch {
-            _orders.value = _orders.value.map { if (it.orderNumber == order.orderNumber || it.id == order.id) order else it }
+            _orders.value = _orders.value.map { if (it.id == order.id || it.orderNumber == order.orderNumber) order else it }
             orderRepository.updateOrder(order)
             _editingOrder.value = null
             try {
                 val remote = orderRepository.fetchRemoteOrdersDirectly()
-                val merged = (listOf(order) + remote).distinctBy { it.orderNumber }
+                val merged = (listOf(order) + remote).distinctBy { it.id }
                 _orders.value = merged
             } catch (e: Throwable) {
                 e.printStackTrace()
@@ -455,11 +459,16 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
 
     fun createDevis(d: Devis) {
         viewModelScope.launch {
-            val finalNum = if (d.devisNumber.isBlank()) com.bardahl.maroc.util.NumberGenerator.getNextDevisNumber(_devis.value) else d.devisNumber
-            val finalizedDevis = d.copy(devisNumber = finalNum)
-            _devis.value = listOf(finalizedDevis) + _devis.value.filter { it.id != finalizedDevis.id && it.devisNumber != finalizedDevis.devisNumber }
+            val globalNums = try { supabaseService.fetchGlobalDevisNumbers() } catch (_: Throwable) { emptySet() }
+            val mergedDevisForNum = _devis.value + globalNums.map { Devis(devisNumber = it, commercialId = "", clientId = "", date = "") }
+            val finalNum = if (d.devisNumber.isBlank() || d.devisNumber in globalNums) {
+                com.bardahl.maroc.util.NumberGenerator.getNextDevisNumber(mergedDevisForNum)
+            } else d.devisNumber
+            val uniqueId = d.id.ifBlank { java.util.UUID.randomUUID().toString() }
+            val finalizedDevis = d.copy(id = uniqueId, devisNumber = finalNum)
+            _devis.value = listOf(finalizedDevis) + _devis.value.filter { it.id != finalizedDevis.id }
             try {
-                supabaseService.postDevis(d)
+                supabaseService.postDevis(finalizedDevis)
             } catch (e: Throwable) {
                 e.printStackTrace()
             }
@@ -468,7 +477,7 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
 
     fun updateDevis(d: Devis) {
         viewModelScope.launch {
-            _devis.value = _devis.value.map { if (it.id == d.id || it.devisNumber == d.devisNumber) d else it }
+            _devis.value = _devis.value.map { if (it.id == d.id) d else it }
             try {
                 supabaseService.updateDevis(d)
             } catch (e: Throwable) {
@@ -497,6 +506,8 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
             commercialName = targetDevis.commercialName,
             clientId = targetDevis.clientId,
             clientName = targetDevis.clientName,
+            clientCity = targetDevis.clientCity,
+            clientIce = targetDevis.clientIce,
             orderDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date()),
             status = OrderStatus.VALIDATED,
             items = targetDevis.items,

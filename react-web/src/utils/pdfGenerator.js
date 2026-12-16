@@ -55,7 +55,7 @@ export function renderOrderPage(doc, order) {
   // 3. Client & Commercial & Mode Expédition Box
   doc.setFillColor(248, 249, 250)
   doc.setDrawColor(226, 232, 240)
-  doc.roundedRect(14, 64, 182, 28, 3, 3, 'FD')
+  doc.roundedRect(14, 64, 182, 34, 3, 3, 'FD')
 
   doc.setTextColor(13, 15, 18)
   doc.setFontSize(9.5)
@@ -67,8 +67,9 @@ export function renderOrderPage(doc, order) {
   doc.setFont('helvetica', 'normal')
   doc.setTextColor(74, 85, 104)
   doc.text("Raison Sociale : " + (order.clientName || "-"), 18, 77)
-  doc.text("Commercial Responsable : " + (order.commercialName || "Mohammed amine"), 18, 83)
-  doc.text("Code I.C.E. Client : " + (order.clientIce || "001548792000088"), 18, 89)
+  doc.text("Commercial Responsable : " + (order.commercialName || "Direction Bardahl"), 18, 83)
+  doc.text("Code I.C.E. Client : " + (order.clientIce || "-"), 18, 89)
+  doc.text("Ville : " + (order.clientCity || "-"), 18, 95)
 
   doc.text("Mode de Paiement : " + (order.paymentMethod || "Chèque"), 115, 77)
   doc.text("Mode d'Expédition : " + (order.modeExpedition || "Transport Bardahl"), 115, 83)
@@ -116,8 +117,8 @@ export function renderOrderPage(doc, order) {
       priceTtc = 0
     }
 
-    const lineGross = (priceTtc * qty)
-    const lineNet = lineGross * (1 - remisePercent / 100)
+    const puNetTtc = isPureGift ? 0 : (priceTtc * (1 - remisePercent / 100))
+    const lineNet = puNetTtc * qty
     const gratuitText = qtyGratuit > 0 ? `+${qtyGratuit} Offert` : '-'
     const remiseText = isPureGift ? '-' : (remisePercent > 0 ? `${remisePercent}%` : '-')
 
@@ -128,31 +129,33 @@ export function renderOrderPage(doc, order) {
       gratuitText,
       priceTtc.toFixed(2) + " DH",
       remiseText,
+      puNetTtc.toFixed(2) + " DH",
       lineNet.toFixed(2) + " DH"
     ]
   })
 
   doc.autoTable({
-    startY: 96,
-    head: [['Réf.', 'Désignation de la Marchandise', 'Qté', 'Gratuité', 'Prix U. TTC', 'Remise', 'Total Net TTC']],
+    startY: 102,
+    head: [['Réf.', 'Désignation de la Marchandise', 'Qté', 'Gratuité', 'P.U. TTC', 'Remise', 'P.U. Net TTC', 'Total Net TTC']],
     body: rows,
     headStyles: {
       fillColor: [20, 23, 31],
       textColor: [255, 208, 0],
       fontStyle: 'bold',
-      fontSize: 8.5
+      fontSize: 7.5
     },
     columnStyles: {
-      0: { cellWidth: 20 },
+      0: { cellWidth: 18, fontStyle: 'bold' },
       1: { cellWidth: 'auto' },
-      2: { cellWidth: 14, halign: 'center' },
-      3: { cellWidth: 18, halign: 'center' },
-      4: { cellWidth: 22, halign: 'right' },
-      5: { cellWidth: 16, halign: 'center' },
-      6: { cellWidth: 28, halign: 'right' }
+      2: { cellWidth: 12, halign: 'center' },
+      3: { cellWidth: 17, halign: 'center' },
+      4: { cellWidth: 20, halign: 'right' },
+      5: { cellWidth: 13, halign: 'center' },
+      6: { cellWidth: 22, halign: 'right' },
+      7: { cellWidth: 24, halign: 'right', fontStyle: 'bold' }
     },
     bodyStyles: {
-      fontSize: 8.5,
+      fontSize: 7.5,
       textColor: [26, 32, 44]
     },
     alternateRowStyles: {
@@ -1017,7 +1020,7 @@ export function renderDevisPage(doc, devis) {
   // 3. Client & Commercial & Mode Expédition Box
   doc.setFillColor(248, 249, 250)
   doc.setDrawColor(226, 232, 240)
-  doc.roundedRect(14, 64, 182, 28, 3, 3, 'FD')
+  doc.roundedRect(14, 64, 182, 34, 3, 3, 'FD')
 
   doc.setTextColor(13, 15, 18)
   doc.setFontSize(9.5)
@@ -1029,8 +1032,9 @@ export function renderDevisPage(doc, devis) {
   doc.setFont('helvetica', 'normal')
   doc.setTextColor(74, 85, 104)
   doc.text("Raison Sociale : " + (devis.clientName || "-"), 18, 77)
-  doc.text("Commercial Responsable : " + (devis.commercialName || "Mohammed amine"), 18, 83)
+  doc.text("Commercial Responsable : " + (devis.commercialName || "Direction Bardahl"), 18, 83)
   doc.text("Code I.C.E. Client : " + (devis.clientIce || "-"), 18, 89)
+  doc.text("Ville : " + (devis.clientCity || "-"), 18, 95)
 
   doc.text("Mode de Paiement : " + (devis.paymentMethod || "Chèque"), 115, 77)
   doc.text("Mode d'Expédition : " + (devis.modeExpedition || "Transport Bardahl"), 115, 83)
@@ -1068,49 +1072,52 @@ export function renderDevisPage(doc, devis) {
 
     const colDisplay = isPureGift ? '0 un' : (cartons > 0 ? `${cartons} ct (${qty} un)` : `${qty} un`)
     const gratuitText = qtyGratuit > 0 ? `+${qtyGratuit} Offert` : '-'
-    const lineTotal = (qty * puTtc) * (1 - remise / 100)
+    const puNetTtc = isPureGift ? 0 : (puTtc * (1 - remise / 100))
+    const lineTotal = puNetTtc * qty
 
     return [
       ref,
       name,
       colDisplay,
       gratuitText,
-      puTtc.toFixed(2),
+      puTtc.toFixed(2) + " DH",
       isPureGift ? '-' : (remise > 0 ? `${remise}%` : '-'),
-      lineTotal.toFixed(2)
+      puNetTtc.toFixed(2) + " DH",
+      lineTotal.toFixed(2) + " DH"
     ]
   })
 
   doc.autoTable({
-    startY: 96,
-    head: [['Réf.', 'Désignation Produit', 'Qté / Colis', 'Gratuité', 'P.U TTC', 'Remise', 'Total TTC']],
+    startY: 102,
+    head: [['Réf.', 'Désignation de la Marchandise', 'Qté / Colis', 'Gratuité', 'P.U. TTC', 'Remise', 'P.U. Net TTC', 'Total Net TTC']],
     body: rows,
     theme: 'grid',
     headStyles: {
       fillColor: [20, 23, 31],
       textColor: [255, 208, 0],
       fontStyle: 'bold',
-      fontSize: 8,
+      fontSize: 7.3,
       halign: 'left'
     },
     styles: {
-      fontSize: 7.5,
+      fontSize: 7.3,
       textColor: [30, 41, 59],
-      cellPadding: 2.5
+      cellPadding: 2.2
     },
     columnStyles: {
-      0: { cellWidth: 20, fontStyle: 'bold' },
+      0: { cellWidth: 18, fontStyle: 'bold' },
       1: { cellWidth: 'auto' },
-      2: { cellWidth: 24, halign: 'center' },
-      3: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
-      4: { cellWidth: 20, halign: 'right' },
-      5: { cellWidth: 15, halign: 'center' },
-      6: { cellWidth: 24, halign: 'right', fontStyle: 'bold' }
+      2: { cellWidth: 20, halign: 'center' },
+      3: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
+      4: { cellWidth: 19, halign: 'right' },
+      5: { cellWidth: 13, halign: 'center' },
+      6: { cellWidth: 21, halign: 'right' },
+      7: { cellWidth: 23, halign: 'right', fontStyle: 'bold' }
     },
     didParseCell: function (data) {
       if (data.section === 'body' && orderedList[data.row.index] && isPureGiftRow(orderedList[data.row.index])) {
         data.cell.styles.fillColor = [236, 253, 245]
-        if (data.column.index === 3 || data.column.index === 6) {
+        if (data.column.index === 3 || data.column.index === 7) {
           data.cell.styles.textColor = [22, 163, 74]
         }
       }

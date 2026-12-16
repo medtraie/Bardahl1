@@ -98,6 +98,14 @@ object PdfGenerator {
         canvas.drawRoundRect(RectF(30f, 158f, 565f, 230f), 8f, 8f, paint)
         paint.style = Paint.Style.FILL
 
+        // 3. Client & Modalités Box (Harmonisé Web + Mobile: inclut Ville & ICE)
+        paint.color = Color.parseColor("#F8F9FA")
+        canvas.drawRoundRect(RectF(30f, 158f, 565f, 242f), 8f, 8f, paint)
+        paint.color = Color.parseColor("#CBD5E0")
+        paint.style = Paint.Style.STROKE
+        canvas.drawRoundRect(RectF(30f, 158f, 565f, 242f), 8f, 8f, paint)
+        paint.style = Paint.Style.FILL
+
         textPaint.color = Color.parseColor("#0D0F12")
         textPaint.textSize = 10.5f
         textPaint.isFakeBoldText = true
@@ -111,7 +119,8 @@ object PdfGenerator {
         // Left Column (Client Info)
         canvas.drawText("Raison Sociale : ${order.clientName}", 42f, 192f, textPaint)
         canvas.drawText("Commercial Responsable : ${order.commercialName}", 42f, 206f, textPaint)
-        canvas.drawText("Code I.C.E. Client : 001548792000088", 42f, 220f, textPaint)
+        canvas.drawText("Code I.C.E. Client : ${order.clientIce.ifBlank { "-" }}", 42f, 220f, textPaint)
+        canvas.drawText("Ville : ${order.clientCity.ifBlank { "-" }}", 42f, 234f, textPaint)
 
         // Right Column (Order Conditions & Payment Method & Expedition)
         canvas.drawText("Mode de Paiement : ${order.paymentMethod}", 315f, 192f, textPaint)
@@ -119,20 +128,20 @@ object PdfGenerator {
         canvas.drawText("Statut Commande : ${order.status.label}", 315f, 220f, textPaint)
 
         // Optional Remarks & Promotions Box
-        var tableTop = 240f
+        var tableTop = 252f
         val hasRemarque = !order.remarque.isNullOrBlank()
         val hasPromoNote = !order.promoNote.isNullOrBlank()
 
         if (hasRemarque || hasPromoNote) {
             val boxHeight = if (hasRemarque && hasPromoNote) 38f else 24f
             paint.color = Color.parseColor("#F8F9FA")
-            canvas.drawRoundRect(RectF(30f, 236f, 565f, 236f + boxHeight), 6f, 6f, paint)
+            canvas.drawRoundRect(RectF(30f, 248f, 565f, 248f + boxHeight), 6f, 6f, paint)
             paint.color = Color.parseColor("#FFD000")
             paint.style = Paint.Style.STROKE
-            canvas.drawRoundRect(RectF(30f, 236f, 565f, 236f + boxHeight), 6f, 6f, paint)
+            canvas.drawRoundRect(RectF(30f, 248f, 565f, 248f + boxHeight), 6f, 6f, paint)
             paint.style = Paint.Style.FILL
 
-            var textY = 250f
+            var textY = 262f
             if (hasPromoNote) {
                 textPaint.color = Color.parseColor("#2E7D32")
                 textPaint.textSize = 8.5f
@@ -146,11 +155,11 @@ object PdfGenerator {
                 textPaint.isFakeBoldText = true
                 canvas.drawText("Instructions de livraison : ${order.remarque}", 42f, textY, textPaint)
             }
-            tableTop = 244f + boxHeight
+            tableTop = 256f + boxHeight
         }
 
         // =========================================================================
-        // 4. HIGH-PRECISION STRUCTURED PRODUCTS TABLE
+        // 4. HIGH-PRECISION STRUCTURED PRODUCTS TABLE (Harmonisé 8 colonnes)
         // =========================================================================
         val headerHeight = 22f
 
@@ -161,24 +170,27 @@ object PdfGenerator {
         // Table Header Column Titles
         textPaint.color = Color.parseColor("#FFD000")
         textPaint.isFakeBoldText = true
-        textPaint.textSize = 9f
+        textPaint.textSize = 7.5f
 
-        canvas.drawText("RÉF.", 35f, tableTop + 15f, textPaint)
-        canvas.drawText("DÉSIGNATION DE LA MARCHANDISE", 95f, tableTop + 15f, textPaint)
-        canvas.drawText("QTÉ", 295f, tableTop + 15f, textPaint)
-        canvas.drawText("GRATUIT", 335f, tableTop + 15f, textPaint)
-        canvas.drawText("PRIX U. TTC", 395f, tableTop + 15f, textPaint)
-        canvas.drawText("TOTAL TTC", 485f, tableTop + 15f, textPaint)
+        canvas.drawText("RÉF.", 34f, tableTop + 14.5f, textPaint)
+        canvas.drawText("DÉSIGNATION", 80f, tableTop + 14.5f, textPaint)
+        canvas.drawText("QTÉ", 232f, tableTop + 14.5f, textPaint)
+        canvas.drawText("GRATUIT", 262f, tableTop + 14.5f, textPaint)
+        canvas.drawText("P.U. TTC", 318f, tableTop + 14.5f, textPaint)
+        canvas.drawText("REMISE", 374f, tableTop + 14.5f, textPaint)
+        canvas.drawText("P.U. NET TTC", 418f, tableTop + 14.5f, textPaint)
+        canvas.drawText("TOTAL NET TTC", 490f, tableTop + 14.5f, textPaint)
 
         // Table Data Rows
         var currentY = tableTop + headerHeight + 16f
         textPaint.color = Color.parseColor("#1A202C")
         textPaint.isFakeBoldText = false
-        textPaint.textSize = 8.8f
+        textPaint.textSize = 7.8f
 
         order.items.forEachIndexed { index, item ->
-            val isMultiLine = item.productName.length > 28
-            val rowHeight = if (isMultiLine) 30f else 22f
+            val rawName = item.productName
+            val isMultiLine = rawName.length > 26
+            val rowHeight = if (isMultiLine) 28f else 21f
 
             // Alternate Row Background
             if (index % 2 == 1) {
@@ -187,43 +199,52 @@ object PdfGenerator {
             }
 
             // Reference
-            canvas.drawText(item.productReference, 35f, currentY, textPaint)
+            canvas.drawText(item.productReference.take(9), 34f, currentY, textPaint)
 
             // Product Name (Clean 2-line Wrapping if needed)
             if (isMultiLine) {
-                val line1 = item.productName.substring(0, 26)
-                val line2 = item.productName.substring(26)
-                canvas.drawText(line1, 95f, currentY, textPaint)
-                canvas.drawText(line2, 95f, currentY + 11f, textPaint)
+                val line1 = rawName.substring(0, 24)
+                val line2 = rawName.substring(24).take(24)
+                canvas.drawText(line1, 80f, currentY, textPaint)
+                canvas.drawText(line2, 80f, currentY + 10f, textPaint)
             } else {
-                canvas.drawText(item.productName, 95f, currentY, textPaint)
+                canvas.drawText(rawName, 80f, currentY, textPaint)
             }
 
-            // CMD-03: Sur une ligne de produit offert uniquement, la quantité achetée doit être égale à 0,
-            // prix unitaire et total à 0,00 DH, et gratuité conservée
             val isGiftOnly = (item.quantity == 0 || item.unitPriceTtc == 0.0 || item.promoTag.contains("Offert", ignoreCase = true) || item.promoTag.contains("Cadeau", ignoreCase = true)) && item.freeQuantity > 0
             val displayQty = if (isGiftOnly) 0 else item.quantity
             val displayPrice = if (isGiftOnly) 0.0 else item.unitPriceTtc
-            val displayTotal = if (isGiftOnly) 0.0 else item.totalTtc
+            val remisePct = if (isGiftOnly) 0.0 else item.discountPercentage
+            val puNetTtc = if (isGiftOnly) 0.0 else displayPrice * (1.0 - remisePct / 100.0)
+            val displayTotal = puNetTtc * displayQty
 
             // Quantity Facturée
-            canvas.drawText("${displayQty}", 300f, currentY, textPaint)
+            canvas.drawText("${displayQty}", 235f, currentY, textPaint)
 
             // Gratuité (Offert)
-            val freeStr = if (item.freeQuantity > 0) "+${item.freeQuantity} Offert" else "-"
+            val freeStr = if (item.freeQuantity > 0) "+${item.freeQuantity} Off." else "-"
             if (item.freeQuantity > 0) {
                 textPaint.color = Color.parseColor("#388E3C")
                 textPaint.isFakeBoldText = true
             }
-            canvas.drawText(freeStr, 335f, currentY, textPaint)
+            canvas.drawText(freeStr, 262f, currentY, textPaint)
             textPaint.color = Color.parseColor("#1A202C")
             textPaint.isFakeBoldText = false
 
-            // Unit Price TTC
-            canvas.drawText(String.format("%.2f DH", displayPrice), 395f, currentY, textPaint)
+            // Unit Price TTC (Brut)
+            canvas.drawText(String.format("%.2f DH", displayPrice), 318f, currentY, textPaint)
 
-            // Total Line TTC
-            canvas.drawText(String.format("%.2f DH", displayTotal), 485f, currentY, textPaint)
+            // Remise %
+            val remStr = if (!isGiftOnly && remisePct > 0.0) "${remisePct.toInt()}%" else "-"
+            canvas.drawText(remStr, 380f, currentY, textPaint)
+
+            // P.U. Net TTC (après remise)
+            canvas.drawText(String.format("%.2f DH", puNetTtc), 418f, currentY, textPaint)
+
+            // Total Net TTC
+            textPaint.isFakeBoldText = true
+            canvas.drawText(String.format("%.2f DH", displayTotal), 490f, currentY, textPaint)
+            textPaint.isFakeBoldText = false
 
             // Row Separator Line
             paint.color = Color.parseColor("#EDF2F7")
@@ -503,12 +524,12 @@ object PdfGenerator {
         textPaint.isFakeBoldText = false
         canvas.drawText("Casablanca, le : ${devis.date}", 420f, 140f, textPaint)
 
-        // 3. Client & Modalités Box
+        // 3. Client & Modalités Box (Harmonisé Web + Mobile: inclut Ville)
         paint.color = Color.parseColor("#F8F9FA")
-        canvas.drawRoundRect(RectF(30f, 158f, 565f, 230f), 8f, 8f, paint)
+        canvas.drawRoundRect(RectF(30f, 158f, 565f, 242f), 8f, 8f, paint)
         paint.color = Color.parseColor("#CBD5E0")
         paint.style = Paint.Style.STROKE
-        canvas.drawRoundRect(RectF(30f, 158f, 565f, 230f), 8f, 8f, paint)
+        canvas.drawRoundRect(RectF(30f, 158f, 565f, 242f), 8f, 8f, paint)
         paint.style = Paint.Style.FILL
 
         textPaint.color = Color.parseColor("#0D0F12")
@@ -524,25 +545,26 @@ object PdfGenerator {
         canvas.drawText("Raison Sociale : ${devis.clientName}", 42f, 192f, textPaint)
         canvas.drawText("Commercial Responsable : ${devis.commercialName.ifBlank { "Direction Bardahl" }}", 42f, 206f, textPaint)
         canvas.drawText("Code I.C.E. Client : ${devis.clientIce.ifBlank { "-" }}", 42f, 220f, textPaint)
+        canvas.drawText("Ville : ${devis.clientCity.ifBlank { "-" }}", 42f, 234f, textPaint)
 
         canvas.drawText("Mode de Paiement : ${devis.paymentMethod}", 315f, 192f, textPaint)
         canvas.drawText("Mode d'Expédition : ${devis.modeExpedition}", 315f, 206f, textPaint)
         canvas.drawText("Statut Devis : ${devis.status.label}", 315f, 220f, textPaint)
 
         // Optional Remarks & Promotions Box
-        var tableTop = 240f
+        var tableTop = 252f
         val hasRemarque = devis.remarque.isNotBlank()
         val hasPromoNote = !devis.promoNote.isNullOrBlank()
         if (hasRemarque || hasPromoNote) {
             val boxHeight = if (hasRemarque && hasPromoNote) 38f else 24f
             paint.color = Color.parseColor("#F8F9FA")
-            canvas.drawRoundRect(RectF(30f, 236f, 565f, 236f + boxHeight), 6f, 6f, paint)
+            canvas.drawRoundRect(RectF(30f, 248f, 565f, 248f + boxHeight), 6f, 6f, paint)
             paint.color = Color.parseColor("#FFD000")
             paint.style = Paint.Style.STROKE
-            canvas.drawRoundRect(RectF(30f, 236f, 565f, 236f + boxHeight), 6f, 6f, paint)
+            canvas.drawRoundRect(RectF(30f, 248f, 565f, 248f + boxHeight), 6f, 6f, paint)
             paint.style = Paint.Style.FILL
 
-            var textY = 250f
+            var textY = 262f
             if (hasPromoNote) {
                 textPaint.color = Color.parseColor("#2E7D32")
                 textPaint.textSize = 8.2f
@@ -557,24 +579,25 @@ object PdfGenerator {
                 textPaint.isFakeBoldText = true
                 canvas.drawText("Remarques : ${devis.remarque.take(95)}", 42f, textY, textPaint)
             }
-            tableTop = 244f + boxHeight
+            tableTop = 256f + boxHeight
         }
 
-        // 4. Products Table (with GRATUIT column & distinct gift rows)
+        // 4. Products Table (Harmonisé 8 colonnes: Réf., Désignation, Qté, Gratuit, P.U. TTC, Remise, P.U. Net TTC, Total Net TTC)
         fun drawDevisTableHeader(c: Canvas, top: Float) {
             paint.color = Color.parseColor("#14171F")
             c.drawRect(30f, top, 565f, top + 22f, paint)
 
             textPaint.color = Color.parseColor("#FFD000")
-            textPaint.textSize = 8.3f
+            textPaint.textSize = 7.5f
             textPaint.isFakeBoldText = true
-            c.drawText("RÉF.", 35f, top + 14.5f, textPaint)
-            c.drawText("DÉSIGNATION DE LA MARCHANDISE", 88f, top + 14.5f, textPaint)
-            c.drawText("QTÉ", 290f, top + 14.5f, textPaint)
-            c.drawText("GRATUIT", 332f, top + 14.5f, textPaint)
-            c.drawText("P.U TTC", 398f, top + 14.5f, textPaint)
-            c.drawText("REMISE", 455f, top + 14.5f, textPaint)
-            c.drawText("TOTAL TTC", 502f, top + 14.5f, textPaint)
+            c.drawText("RÉF.", 34f, top + 14.5f, textPaint)
+            c.drawText("DÉSIGNATION", 80f, top + 14.5f, textPaint)
+            c.drawText("QTÉ", 232f, top + 14.5f, textPaint)
+            c.drawText("GRATUIT", 262f, top + 14.5f, textPaint)
+            c.drawText("P.U. TTC", 318f, top + 14.5f, textPaint)
+            c.drawText("REMISE", 374f, top + 14.5f, textPaint)
+            c.drawText("P.U. NET TTC", 418f, top + 14.5f, textPaint)
+            c.drawText("TOTAL NET TTC", 490f, top + 14.5f, textPaint)
         }
 
         var activePage = page
@@ -620,51 +643,57 @@ object PdfGenerator {
             paint.color = Color.parseColor("#E2E8F0")
             activeCanvas.drawLine(30f, currentY + rowHeight, 565f, currentY + rowHeight, paint)
 
-            val refText = item.productReference.ifBlank { "REF" }.take(10)
+            val refText = item.productReference.ifBlank { "REF" }.take(9)
             val rawName = if (isGiftOnly) "🎁 ${item.productName}" else item.productName
-            val nameText = if (rawName.length > 34) rawName.take(32) + "..." else rawName
+            val nameText = if (rawName.length > 26) rawName.take(24) + "..." else rawName
 
             val displayQty = if (isGiftOnly) 0 else item.quantity
             val displayPrice = if (isGiftOnly) 0.0 else item.unitPriceTtc
-            val displayTotal = if (isGiftOnly) 0.0 else item.totalTtc
+            val remisePct = if (isGiftOnly) 0.0 else item.discountPercentage
+            val puNetTtc = if (isGiftOnly) 0.0 else displayPrice * (1.0 - remisePct / 100.0)
+            val displayTotal = puNetTtc * displayQty
 
-            textPaint.textSize = 8.3f
+            textPaint.textSize = 7.8f
             textPaint.isFakeBoldText = isGiftOnly
             textPaint.color = if (isGiftOnly) Color.parseColor("#1B5E20") else Color.parseColor("#2D3748")
 
-            activeCanvas.drawText(refText, 36f, currentY + 13.5f, textPaint)
-            activeCanvas.drawText(nameText, 88f, currentY + 13.5f, textPaint)
+            activeCanvas.drawText(refText, 34f, currentY + 13.5f, textPaint)
+            activeCanvas.drawText(nameText, 80f, currentY + 13.5f, textPaint)
             if (isGiftOnly && item.promoTag.isNotBlank()) {
-                textPaint.textSize = 7f
+                textPaint.textSize = 6.8f
                 textPaint.color = Color.parseColor("#2E7D32")
-                activeCanvas.drawText(item.promoTag.take(42), 88f, currentY + 22.5f, textPaint)
-                textPaint.textSize = 8.3f
+                activeCanvas.drawText(item.promoTag.take(32), 80f, currentY + 22.5f, textPaint)
+                textPaint.textSize = 7.8f
             }
 
             textPaint.color = Color.parseColor("#2D3748")
             textPaint.isFakeBoldText = false
-            activeCanvas.drawText("${displayQty}", 294f, currentY + 13.5f, textPaint)
+            activeCanvas.drawText("${displayQty}", 235f, currentY + 13.5f, textPaint)
 
             if (item.freeQuantity > 0) {
                 textPaint.color = Color.parseColor("#2E7D32")
                 textPaint.isFakeBoldText = true
-                activeCanvas.drawText("+${item.freeQuantity} Offert", 332f, currentY + 13.5f, textPaint)
+                activeCanvas.drawText("+${item.freeQuantity} Off.", 262f, currentY + 13.5f, textPaint)
             } else {
-                activeCanvas.drawText("-", 342f, currentY + 13.5f, textPaint)
+                activeCanvas.drawText("-", 270f, currentY + 13.5f, textPaint)
             }
 
             textPaint.color = if (isGiftOnly) Color.parseColor("#2E7D32") else Color.parseColor("#2D3748")
             textPaint.isFakeBoldText = isGiftOnly
-            activeCanvas.drawText(String.format("%.2f DH", displayPrice), 398f, currentY + 13.5f, textPaint)
+            activeCanvas.drawText(String.format("%.2f DH", displayPrice), 318f, currentY + 13.5f, textPaint)
 
             textPaint.color = Color.parseColor("#2D3748")
             textPaint.isFakeBoldText = false
-            val remiseText = if (!isGiftOnly && item.discountPercentage > 0) "${item.discountPercentage.toInt()}%" else "-"
-            activeCanvas.drawText(remiseText, 460f, currentY + 13.5f, textPaint)
+            val remiseText = if (!isGiftOnly && remisePct > 0.0) "${remisePct.toInt()}%" else "-"
+            activeCanvas.drawText(remiseText, 380f, currentY + 13.5f, textPaint)
+
+            textPaint.color = if (isGiftOnly) Color.parseColor("#2E7D32") else Color.parseColor("#2D3748")
+            activeCanvas.drawText(String.format("%.2f DH", puNetTtc), 418f, currentY + 13.5f, textPaint)
 
             textPaint.color = if (isGiftOnly) Color.parseColor("#2E7D32") else Color.parseColor("#1A202C")
-            textPaint.isFakeBoldText = isGiftOnly
-            activeCanvas.drawText(if (isGiftOnly) "0.00 DH" else String.format("%.2f DH", displayTotal), 502f, currentY + 13.5f, textPaint)
+            textPaint.isFakeBoldText = true
+            activeCanvas.drawText(if (isGiftOnly) "0.00 DH" else String.format("%.2f DH", displayTotal), 490f, currentY + 13.5f, textPaint)
+            textPaint.isFakeBoldText = false
 
             currentY += rowHeight
         }

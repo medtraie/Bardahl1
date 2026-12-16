@@ -2033,6 +2033,8 @@ fun OrderCreateScreen(
                         if (isEditMode && orderToEdit != null) {
                             val updatedOrder = orderToEdit!!.copy(
                                 clientName = selectedClient!!.companyName,
+                                clientCity = selectedClient!!.city,
+                                clientIce = selectedClient!!.ice,
                                 clientId = selectedClient!!.id,
                                 items = combinedItems,
                                 paymentMethod = selectedPaymentMethod,
@@ -2061,6 +2063,8 @@ fun OrderCreateScreen(
                                 commercialName = commNameToUse,
                                 clientId = selectedClient!!.id,
                                 clientName = selectedClient!!.companyName,
+                                clientCity = selectedClient!!.city,
+                                clientIce = selectedClient!!.ice,
                                 orderDate = today,
                                 status = OrderStatus.VALIDATED,
                                 items = combinedItems,

@@ -244,6 +244,8 @@ data class Order(
     val commercialName: String = "",
     val clientId: String,
     val clientName: String = "",
+    val clientCity: String = "",
+    val clientIce: String = "",
     val orderDate: String,
     val status: OrderStatus = OrderStatus.DRAFT,
     val items: List<OrderItem> = emptyList(),

@@ -259,6 +259,30 @@ export async function dbGetOrders() {
   return data || []
 }
 
+export async function dbGetNextOrderNumber() {
+  const now = new Date()
+  const mm = String(now.getMonth() + 1).padStart(2, '0')
+  const yy = String(now.getFullYear()).slice(-2)
+  const prefix = `BC-${mm}/${yy}-`
+  let maxSeq = 0
+  try {
+    const { data } = await supabase
+      .from('orders')
+      .select('order_number')
+      .ilike('order_number', `${prefix}%`)
+    ;(data || []).forEach(r => {
+      const num = String(r.order_number || '')
+      if (num.startsWith(prefix)) {
+        const seq = parseInt(num.slice(prefix.length), 10)
+        if (!isNaN(seq) && seq > maxSeq) maxSeq = seq
+      }
+    })
+  } catch (e) {
+    console.warn('dbGetNextOrderNumber notice:', e)
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`
+}
+
 export async function dbAddOrder(o) {
   const statusMap = { 
     VALIDATED: 'validated', 
@@ -293,21 +317,55 @@ export async function dbAddOrder(o) {
     clientPhone: o.clientPhone || '',
   })
 
-  const { data, error } = await supabase.from('orders').insert([{
-    commercial_id: o.commercialDbId,
-    client_id: o.clientDbId,
-    order_number: o.orderNumber || ('BC-' + String(new Date().getMonth() + 1).padStart(2, '0') + '/' + String(new Date().getFullYear()).slice(-2) + '-0001'),
-    order_date: o.date || new Date().toISOString(),
-    status: dbStatus,
-    total_ht: parseFloat(o.totalHt) || 0,
-    total_discount: parseFloat(o.totalDiscount) || 0,
-    total_tva: parseFloat(o.totalTva) || 0,
-    total_ttc: parseFloat(o.totalTtc) || 0,
-    observations: observationsPayload,
-    is_synced: true,
-  }]).select().single()
-  if (error) { console.error('dbAddOrder:', error.message); return null }
-  return data
+  // 15-NEW-01: Toujours vérifier la numérotation globale en base (tous commerciaux confondus) + retry en cas de création simultanée
+  let candidateNumber = o.orderNumber
+  try {
+    const globalNext = await dbGetNextOrderNumber()
+    if (!candidateNumber) {
+      candidateNumber = globalNext
+    } else {
+      const { data: existing } = await supabase
+        .from('orders')
+        .select('id')
+        .eq('order_number', candidateNumber)
+        .limit(1)
+      if (existing && existing.length > 0) {
+        candidateNumber = globalNext
+      }
+    }
+  } catch (e) {
+    if (!candidateNumber) candidateNumber = 'BC-' + String(new Date().getMonth() + 1).padStart(2, '0') + '/' + String(new Date().getFullYear()).slice(-2) + '-0001'
+  }
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data, error } = await supabase.from('orders').insert([{
+      commercial_id: o.commercialDbId,
+      client_id: o.clientDbId,
+      order_number: candidateNumber,
+      order_date: o.date || new Date().toISOString(),
+      status: dbStatus,
+      total_ht: parseFloat(o.totalHt) || 0,
+      total_discount: parseFloat(o.totalDiscount) || 0,
+      total_tva: parseFloat(o.totalTva) || 0,
+      total_ttc: parseFloat(o.totalTtc) || 0,
+      observations: observationsPayload,
+      is_synced: true,
+    }]).select().single()
+
+    if (!error && data) return data
+
+    // Si doublon (23505) ou conflit simultané, incrémenter et réessayer
+    if (error && (error.code === '23505' || String(error.message || '').toLowerCase().includes('duplicate'))) {
+      candidateNumber = await dbGetNextOrderNumber()
+      const parts = candidateNumber.split('-')
+      const lastSeq = parseInt(parts[parts.length - 1], 10) || 1
+      candidateNumber = `${parts.slice(0, -1).join('-')}-${String(lastSeq + attempt).padStart(4, '0')}`
+      continue
+    }
+    console.error('dbAddOrder:', error?.message)
+    return null
+  }
+  return null
 }
 
 export async function dbUpdateOrder(o) {
@@ -982,12 +1040,66 @@ export async function dbGetDevis() {
   }
 }
 
+export async function dbGetNextDevisNumber() {
+  const now = new Date()
+  const mm = String(now.getMonth() + 1).padStart(2, '0')
+  const yy = String(now.getFullYear()).slice(-2)
+  const prefix = `DEV-${mm}/${yy}-`
+  let maxSeq = 0
+  try {
+    const { data: rows } = await supabase
+      .from('logs')
+      .select('details')
+      .eq('entity', 'devis')
+    ;(rows || []).forEach(r => {
+      const num = String(r.details?.devisNumber || '')
+      if (num.startsWith(prefix)) {
+        const seq = parseInt(num.slice(prefix.length), 10)
+        if (!isNaN(seq) && seq > maxSeq) maxSeq = seq
+      }
+    })
+  } catch (e) {
+    console.warn('dbGetNextDevisNumber notice:', e)
+  }
+  return {
+    nextNumber: `${prefix}${String(maxSeq + 1).padStart(4, '0')}`,
+    existingNumbers: []
+  }
+}
+
 export async function dbAddDevis(d) {
   try {
-    const devId = d.id || `dev_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+    const devId = d.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `dev_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`)
+
+    // 15-NEW-01: Vérifier la numérotation globale de tous les devis en base (tous commerciaux confondus)
+    let finalDevisNumber = d.devisNumber
+    try {
+      const { data: rows } = await supabase
+        .from('logs')
+        .select('details')
+        .eq('entity', 'devis')
+      const allNums = new Set((rows || []).map(r => r.details?.devisNumber).filter(Boolean))
+      if (!finalDevisNumber || allNums.has(finalDevisNumber)) {
+        const now = new Date()
+        const mm = String(now.getMonth() + 1).padStart(2, '0')
+        const yy = String(now.getFullYear()).slice(-2)
+        const prefix = `DEV-${mm}/${yy}-`
+        let maxSeq = 0
+        allNums.forEach(num => {
+          if (String(num).startsWith(prefix)) {
+            const seq = parseInt(String(num).slice(prefix.length), 10)
+            if (!isNaN(seq) && seq > maxSeq) maxSeq = seq
+          }
+        })
+        finalDevisNumber = `${prefix}${String(maxSeq + 1).padStart(4, '0')}`
+      }
+    } catch (numErr) {
+      console.warn('Devis global numbering notice:', numErr)
+    }
+
     const fullDevis = {
       id: devId,
-      devisNumber: d.devisNumber,
+      devisNumber: finalDevisNumber,
       commercialDbId: d.commercialDbId,
       commercialName: d.commercialName,
       commercialEmail: d.commercialEmail,
@@ -1097,7 +1209,7 @@ export async function dbUpdateDevis(d) {
         .select('id, details')
         .eq('entity', 'devis')
 
-      const row = (rows || []).find(r => r.details?.id === d.id || r.details?.devisNumber === d.devisNumber)
+      const row = (rows || []).find(r => r.details?.id === d.id || r.id === d.id || r.id === d.dbId)
       if (row) {
         await supabase
           .from('logs')
@@ -1118,11 +1230,25 @@ export async function dbUpdateDevis(d) {
   }
 }
 
-export async function dbDeleteDevis(id) {
+export async function dbDeleteDevis(id, dbId = null) {
   try {
+    // 15-NEW-01: Supprimer uniquement le devis exact et vérifier qu'une ligne a bien été supprimée
+    if (dbId && String(dbId).includes('-')) {
+      const { data: deletedByDbId, error } = await supabase
+        .from('logs')
+        .delete()
+        .eq('id', dbId)
+        .select('id')
+      if (!error && deletedByDbId && deletedByDbId.length > 0) return true
+    }
+
     if (String(id).includes('-')) {
-      const { error } = await supabase.from('logs').delete().eq('id', id)
-      if (!error) return true
+      const { data: deletedDirect, error } = await supabase
+        .from('logs')
+        .delete()
+        .eq('id', id)
+        .select('id')
+      if (!error && deletedDirect && deletedDirect.length > 0) return true
     }
 
     const { data: rows } = await supabase
@@ -1130,9 +1256,11 @@ export async function dbDeleteDevis(id) {
       .select('id, details')
       .eq('entity', 'devis')
 
-    const row = (rows || []).find(r => r.details?.id === id || r.id === id)
-    if (row) {
-      await supabase.from('logs').delete().eq('id', row.id)
+    const matchingRows = (rows || []).filter(r => r.details?.id === id || r.id === id || (dbId && r.id === dbId))
+    if (matchingRows.length > 0) {
+      for (const r of matchingRows) {
+        await supabase.from('logs').delete().eq('id', r.id)
+      }
       return true
     }
 

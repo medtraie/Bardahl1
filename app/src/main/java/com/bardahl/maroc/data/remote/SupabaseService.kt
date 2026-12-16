@@ -547,6 +547,8 @@ class SupabaseService(
                     var parsedRemiseMontant = 0.0
                     var parsedVoucherDiscount = 0.0
                     var customClientName = ""
+                    var customClientCity = ""
+                    var customClientIce = ""
                     var customCommName = ""
                     var customCommEmail = ""
 
@@ -562,6 +564,8 @@ class SupabaseService(
                             parsedRemiseMontant = obsJson.optDouble("remiseMontant", 0.0)
                             parsedVoucherDiscount = obsJson.optDouble("voucherDiscount", 0.0)
                             customClientName = obsJson.optString("clientName", "")
+                            customClientCity = obsJson.optString("clientCity", "")
+                            customClientIce = obsJson.optString("clientIce", "")
                             customCommName = obsJson.optString("commercialName", "")
                             customCommEmail = obsJson.optString("commercialEmail", "")
 
@@ -644,6 +648,8 @@ class SupabaseService(
                             commercialName = commName,
                             clientId = cId,
                             clientName = clientName,
+                            clientCity = customClientCity,
+                            clientIce = customClientIce,
                             orderDate = obj.optString("order_date", "2026-08-10").take(10),
                             status = st,
                             items = parsedItems,
@@ -736,6 +742,8 @@ class SupabaseService(
                     put("commercialEmail", "bardahl@gmail.com")
                 }
                 put("clientName", order.clientName)
+                put("clientCity", order.clientCity)
+                put("clientIce", order.clientIce)
                 put("hasAnormalPrice", order.hasAnormalPrice)
             }
 
@@ -817,6 +825,8 @@ class SupabaseService(
                     put("commercialEmail", "bardahl@gmail.com")
                 }
                 put("clientName", order.clientName)
+                put("clientCity", order.clientCity)
+                put("clientIce", order.clientIce)
                 put("hasAnormalPrice", order.hasAnormalPrice)
             }
 
@@ -1099,12 +1109,49 @@ class SupabaseService(
         }
     }
 
+    // ─── GLOBAL UNIQUE NUMBERING HELPERS (15-NEW-01) ─────────────────────────────
+
+    suspend fun fetchGlobalOrderNumbers(): Set<String> = withContext(Dispatchers.IO) {
+        val nums = mutableSetOf<String>()
+        try {
+            val conn = getConnection("orders?select=order_number&limit=1000")
+            if (conn.responseCode == 200) {
+                val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                for (i in 0 until arr.length()) {
+                    val n = arr.optJSONObject(i)?.optString("order_number", "")?.trim().orEmpty()
+                    if (n.isNotBlank()) nums.add(n)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return@withContext nums
+    }
+
+    suspend fun fetchGlobalDevisNumbers(): Set<String> = withContext(Dispatchers.IO) {
+        val nums = mutableSetOf<String>()
+        try {
+            val conn = getConnection("logs?entity=eq.devis&select=details&order=created_at.desc&limit=1000")
+            if (conn.responseCode == 200) {
+                val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                for (i in 0 until arr.length()) {
+                    val d = arr.optJSONObject(i)?.optJSONObject("details")
+                    val n = d?.optString("devisNumber", "")?.trim().orEmpty()
+                    if (n.isNotBlank()) nums.add(n)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return@withContext nums
+    }
+
     // ─── DEVIS / ESTIMATIONS (Stored via Supabase logs table with entity = 'devis') ────
 
     suspend fun fetchDevis(): List<Devis> = withContext(Dispatchers.IO) {
         val list = mutableListOf<Devis>()
         try {
-            val conn = getConnection("logs?entity=eq.devis&select=*&order=created_at.desc&limit=500")
+            val conn = getConnection("logs?entity=eq.devis&select=*&order=created_at.desc&limit=1000")
             if (conn.responseCode == 200) {
                 val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
                 val jsonArray = JSONArray(jsonStr)
@@ -1283,21 +1330,19 @@ class SupabaseService(
 
     suspend fun updateDevis(devis: Devis): Boolean = withContext(Dispatchers.IO) {
         try {
-            val getConn = getConnection("logs?entity=eq.devis&select=id,details&limit=200")
+            val getConn = getConnection("logs?entity=eq.devis&select=id,details&order=created_at.desc&limit=1000")
             var targetRowId: String? = null
             if (getConn.responseCode == 200) {
                 val str = getConn.inputStream.bufferedReader().use { it.readText() }
                 val arr = JSONArray(str)
                 for (i in 0 until arr.length()) {
                     val r = arr.getJSONObject(i)
+                    val rowId = r.optString("id", "")
                     val d = r.optJSONObject("details")
-                    if (d != null) {
-                        val dId = d.optString("id", "")
-                        val dNum = d.optString("devisNumber", "")
-                        if (dId == devis.id || (dNum.isNotBlank() && dNum == devis.devisNumber)) {
-                            targetRowId = r.getString("id")
-                            break
-                        }
+                    val dId = d?.optString("id", "") ?: ""
+                    if (dId == devis.id || rowId == devis.id) {
+                        targetRowId = rowId
+                        break
                     }
                 }
             }
@@ -1324,24 +1369,28 @@ class SupabaseService(
 
     suspend fun deleteDevis(devisId: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            val getConn = getConnection("logs?entity=eq.devis&select=id,details&limit=200")
-            var targetRowId: String? = null
+            val getConn = getConnection("logs?entity=eq.devis&select=id,details&order=created_at.desc&limit=1000")
+            val targetRowIds = mutableListOf<String>()
             if (getConn.responseCode == 200) {
                 val str = getConn.inputStream.bufferedReader().use { it.readText() }
                 val arr = JSONArray(str)
                 for (i in 0 until arr.length()) {
                     val r = arr.getJSONObject(i)
+                    val rowId = r.optString("id", "")
                     val d = r.optJSONObject("details")
-                    if (d != null && (d.optString("id", "") == devisId || r.getString("id") == devisId)) {
-                        targetRowId = r.getString("id")
-                        break
+                    if (rowId == devisId || (d != null && d.optString("id", "") == devisId)) {
+                        if (rowId.isNotBlank()) targetRowIds.add(rowId)
                     }
                 }
             }
 
-            if (targetRowId != null) {
-                val delConn = getConnection("logs?id=eq.$targetRowId", "DELETE")
-                return@withContext delConn.responseCode in 200..299
+            if (targetRowIds.isNotEmpty()) {
+                var allOk = true
+                for (rowId in targetRowIds) {
+                    val delConn = getConnection("logs?id=eq.$rowId", "DELETE")
+                    if (delConn.responseCode !in 200..299) allOk = false
+                }
+                return@withContext allOk
             }
             return@withContext false
         } catch (e: Exception) {

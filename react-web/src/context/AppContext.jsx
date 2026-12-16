@@ -770,7 +770,7 @@ export function AppProvider({ children }) {
     setOrderExtras(prev => ({ ...prev, [row.id]: extras }))
 
     const appOrder = { ...rowToOrder(row, extras) }
-    setOrders(prev => [appOrder, ...prev.filter(x => x.id !== row.id && x.orderNumber !== appOrder.orderNumber)])
+    setOrders(prev => [appOrder, ...prev.filter(x => x.id !== row.id)])
     return appOrder
   }, [currentUser, commercials, clients])
 
@@ -955,9 +955,10 @@ export function AppProvider({ children }) {
     const client = clients.find(cl => cl.id === d.clientDbId || cl.dbId === d.clientDbId)
 
     const nextDevisNumber = d.devisNumber || getNextDevisNumber(devis)
+    const uniqueDevId = d.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `dev_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`)
     const newDevis = {
       ...d,
-      id: d.id || `dev_${Date.now()}`,
+      id: uniqueDevId,
       devisNumber: nextDevisNumber,
       date: d.date || new Date().toISOString().substring(0, 10),
       validityDate: d.validityDate || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().substring(0, 10),
@@ -984,9 +985,13 @@ export function AppProvider({ children }) {
       createdAt: new Date().toISOString()
     }
 
-    setDevis(prev => [newDevis, ...prev.filter(x => x.id !== newDevis.id && x.devisNumber !== newDevis.devisNumber)])
-    dbAddDevis(newDevis).catch(err => console.warn('Supabase devis add notice:', err))
-    return newDevis
+    const savedRemote = await dbAddDevis(newDevis).catch(err => {
+      console.warn('Supabase devis add notice:', err)
+      return null
+    })
+    const finalDevis = savedRemote ? { ...newDevis, ...savedRemote } : newDevis
+    setDevis(prev => [finalDevis, ...prev.filter(x => x.id !== finalDevis.id)])
+    return finalDevis
   }, [currentUser, commercials, clients, devis.length])
 
   const updateDevis = useCallback(async (d) => {
@@ -995,15 +1000,16 @@ export function AppProvider({ children }) {
       ...d,
       updatedAt: new Date().toISOString()
     }
-    setDevis(prev => prev.map(x => (x.id === targetId || x.dbId === targetId || x.devisNumber === d.devisNumber) ? updated : x))
+    setDevis(prev => prev.map(x => (x.id === targetId || x.dbId === targetId) ? updated : x))
     dbUpdateDevis(updated).catch(err => console.warn('Supabase devis update notice:', err))
     return updated
   }, [])
 
   const deleteDevis = useCallback(async (id) => {
+    const target = devis.find(x => x.id === id || x.dbId === id)
     setDevis(prev => prev.filter(x => x.id !== id && x.dbId !== id))
-    dbDeleteDevis(id).catch(err => console.warn('Supabase devis delete notice:', err))
-  }, [])
+    await dbDeleteDevis(id, target?.dbId).catch(err => console.warn('Supabase devis delete notice:', err))
+  }, [devis])
 
   const convertDevisToOrder = useCallback(async (devisId, options = {}) => {
     const targetDevis = devis.find(d => d.id === devisId || d.dbId === devisId || d.devisNumber === devisId)
