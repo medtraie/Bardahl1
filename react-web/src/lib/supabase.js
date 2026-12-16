@@ -307,6 +307,7 @@ export async function dbAddOrder(o) {
     avoirDeduction: parseFloat(o.avoirDeduction) || 0,
     avoirOrderNumber: o.avoirOrderNumber || '',
     totalFreeItems: parseInt(o.totalFreeItems, 10) || 0,
+    selectedPromoId: o.selectedPromoId || 'AUTO',
     appliedPromotions: o.appliedPromotions || [],
     hasAnormalPrice: !!o.hasAnormalPrice,
     commercialName: o.commercialName || '',
@@ -391,6 +392,7 @@ export async function dbUpdateOrder(o) {
     avoirDeduction: parseFloat(o.avoirDeduction) || 0,
     avoirOrderNumber: o.avoirOrderNumber || '',
     totalFreeItems: parseInt(o.totalFreeItems, 10) || 0,
+    selectedPromoId: o.selectedPromoId || 'AUTO',
     appliedPromotions: o.appliedPromotions || [],
     hasAnormalPrice: !!o.hasAnormalPrice,
     commercialName: o.commercialName || '',
@@ -509,6 +511,9 @@ export async function dbGetPromotions() {
         freeProductName: row.free_product_name,
         freeQuantity: parseInt(row.free_quantity, 10) || 0,
         tiers: row.tiers || [],
+        unitPrice: (row.unit_price !== undefined && row.unit_price !== null)
+          ? parseFloat(row.unit_price)
+          : ((row.tiers && row.tiers.length > 0 && row.tiers[0]?.unitPrice !== undefined) ? parseFloat(row.tiers[0].unitPrice) : undefined),
         voucherAmount: parseFloat(row.voucher_amount) || 0,
         isActive: row.is_active !== false,
         startDate: row.start_date || '2026-01-01',
@@ -536,6 +541,12 @@ export async function dbAddPromotion(p) {
       ? freeRefsList.map(r => `${r}:${freeQuantities[r] || 1}`).join(',')
       : (p.freeProductRef || null)
 
+    const effectiveTiers = (p.tiers && p.tiers.length > 0)
+      ? p.tiers
+      : (p.type === 'TYPE_5' && parseFloat(p.unitPrice) > 0
+          ? [{ id: 'tier_single', min: parseFloat(p.threshold) || 1, threshold: parseFloat(p.threshold) || 1, max: null, unitPrice: parseFloat(p.unitPrice) }]
+          : [])
+
     const payload = {
       id: p.id || `promo_${Date.now()}`,
       name: p.name,
@@ -553,7 +564,7 @@ export async function dbAddPromotion(p) {
       free_product_ref: freeRefsString,
       free_product_name: p.freeProductName || null,
       free_quantity: parseInt(p.freeQuantity, 10) || 0,
-      tiers: p.tiers || [],
+      tiers: effectiveTiers,
       voucher_amount: parseFloat(p.voucherAmount) || 0,
       is_active: p.isActive !== false,
       start_date: p.startDate || null,
@@ -583,6 +594,12 @@ export async function dbUpdatePromotion(p) {
       ? freeRefsList.map(r => `${r}:${freeQuantities[r] || 1}`).join(',')
       : (p.freeProductRef || null)
 
+    const effectiveTiers = (p.tiers && p.tiers.length > 0)
+      ? p.tiers
+      : (p.type === 'TYPE_5' && parseFloat(p.unitPrice) > 0
+          ? [{ id: 'tier_single', min: parseFloat(p.threshold) || 1, threshold: parseFloat(p.threshold) || 1, max: null, unitPrice: parseFloat(p.unitPrice) }]
+          : [])
+
     const payload = {
       name: p.name,
       description: p.description || '',
@@ -599,7 +616,7 @@ export async function dbUpdatePromotion(p) {
       free_product_ref: freeRefsString,
       free_product_name: p.freeProductName || null,
       free_quantity: parseInt(p.freeQuantity, 10) || 0,
-      tiers: p.tiers || [],
+      tiers: effectiveTiers,
       voucher_amount: parseFloat(p.voucherAmount) || 0,
       is_active: p.isActive !== false,
       start_date: p.startDate || null,
@@ -974,6 +991,7 @@ export function rowToDevis(row) {
     voucherDiscount: parseFloat(details.voucherDiscount || 0),
     totalFreeItems: parseInt(details.totalFreeItems || 0, 10),
     promoNote: details.promoNote || '',
+    selectedPromoId: details.selectedPromoId || 'AUTO',
     appliedPromotions: details.appliedPromotions || [],
     remarque: details.remarque || '',
     items: details.items || [],
@@ -996,11 +1014,20 @@ export async function dbGetDevis() {
       return null
     }
 
-    return (data || []).map(r => {
+    // 15-NEW-01: Dédupliquer uniquement les lignes fantômes partageant exactement le même details.id
+    // (tout en conservant des devis distincts même s'ils portaient historiquement un même numéro)
+    const byEntityId = new Map()
+    for (const r of (data || [])) {
       const details = r.details || {}
-      return {
-        id: details.id || r.id,
+      const logicalId = details.id || r.id
+      if (byEntityId.has(logicalId)) {
+        byEntityId.get(logicalId)._allDbIds.push(r.id)
+        continue
+      }
+      byEntityId.set(logicalId, {
+        id: logicalId,
         dbId: r.id,
+        _allDbIds: [r.id],
         devisNumber: details.devisNumber || r.action?.replace('DEVIS_', '') || 'DEV',
         date: details.date || (r.created_at ? String(r.created_at).substring(0, 10) : new Date().toISOString().substring(0, 10)),
         validityDate: details.validityDate || '',
@@ -1028,12 +1055,14 @@ export async function dbGetDevis() {
         voucherDiscount: parseFloat(details.voucherDiscount || 0),
         totalFreeItems: parseInt(details.totalFreeItems || 0, 10),
         promoNote: details.promoNote || '',
+        selectedPromoId: details.selectedPromoId || 'AUTO',
         appliedPromotions: details.appliedPromotions || [],
         remarque: details.remarque || '',
         items: details.items || [],
         createdAt: details.createdAt || r.created_at
-      }
-    })
+      })
+    }
+    return Array.from(byEntityId.values())
   } catch (e) {
     console.warn('Exception in dbGetDevis:', e)
     return null
@@ -1123,6 +1152,7 @@ export async function dbAddDevis(d) {
       voucherDiscount: parseFloat(d.voucherDiscount || 0),
       totalFreeItems: parseInt(d.totalFreeItems || 0, 10),
       promoNote: d.promoNote || '',
+      selectedPromoId: d.selectedPromoId || 'AUTO',
       appliedPromotions: d.appliedPromotions || [],
       remarque: d.remarque || '',
       items: d.items || [],
@@ -1150,7 +1180,8 @@ export async function dbAddDevis(d) {
 
     return {
       ...fullDevis,
-      dbId: data.id
+      dbId: data.id,
+      _allDbIds: [data.id]
     }
   } catch (e) {
     console.warn('Exception in dbAddDevis:', e)
@@ -1186,6 +1217,7 @@ export async function dbUpdateDevis(d) {
       voucherDiscount: parseFloat(d.voucherDiscount || 0),
       totalFreeItems: parseInt(d.totalFreeItems || 0, 10),
       promoNote: d.promoNote || '',
+      selectedPromoId: d.selectedPromoId || 'AUTO',
       appliedPromotions: d.appliedPromotions || [],
       remarque: d.remarque || '',
       items: d.items || [],
@@ -1195,32 +1227,35 @@ export async function dbUpdateDevis(d) {
       updatedAt: new Date().toISOString()
     }
 
-    if (d.dbId && String(d.dbId).includes('-')) {
+    const { data: rows } = await supabase
+      .from('logs')
+      .select('id, details')
+      .eq('entity', 'devis')
+      .order('created_at', { ascending: false })
+
+    const matchingRows = (rows || []).filter(r =>
+      (d.dbId && r.id === d.dbId) ||
+      (d.id && (r.details?.id === d.id || r.id === d.id))
+    )
+
+    if (matchingRows.length > 0) {
+      const primaryRow = (d.dbId && matchingRows.find(r => r.id === d.dbId)) || matchingRows[0]
       await supabase
         .from('logs')
         .update({
           action: 'DEVIS_' + fullDevis.status,
           details: fullDevis
         })
-        .eq('id', d.dbId)
-    } else {
-      const { data: rows } = await supabase
-        .from('logs')
-        .select('id, details')
-        .eq('entity', 'devis')
+        .eq('id', primaryRow.id)
 
-      const row = (rows || []).find(r => r.details?.id === d.id || r.id === d.id || r.id === d.dbId)
-      if (row) {
-        await supabase
-          .from('logs')
-          .update({
-            action: 'DEVIS_' + fullDevis.status,
-            details: fullDevis
-          })
-          .eq('id', row.id)
-      } else {
-        await dbAddDevis(fullDevis)
+      // Nettoyer d'éventuels doublons fantômes ayant exactement le même details.id
+      for (const extra of matchingRows) {
+        if (extra.id !== primaryRow.id && d.id && extra.details?.id === d.id) {
+          await supabase.from('logs').delete().eq('id', extra.id)
+        }
       }
+    } else {
+      await dbAddDevis(fullDevis)
     }
 
     return fullDevis
@@ -1230,41 +1265,42 @@ export async function dbUpdateDevis(d) {
   }
 }
 
-export async function dbDeleteDevis(id, dbId = null) {
+export async function dbDeleteDevis(id, dbId = null, allDbIds = null) {
   try {
-    // 15-NEW-01: Supprimer uniquement le devis exact et vérifier qu'une ligne a bien été supprimée
-    if (dbId && String(dbId).includes('-')) {
+    // 15-NEW-01: Supprimer le devis ciblé (et tout doublon fantôme partageant exactement le même details.id)
+    let deletedAny = false
+
+    if (Array.isArray(allDbIds) && allDbIds.length > 0) {
+      for (const rId of allDbIds) {
+        if (rId && String(rId).includes('-')) {
+          const { data: delRows, error } = await supabase.from('logs').delete().eq('id', rId).select('id')
+          if (!error && delRows && delRows.length > 0) deletedAny = true
+        }
+      }
+    } else if (dbId && String(dbId).includes('-')) {
       const { data: deletedByDbId, error } = await supabase
         .from('logs')
         .delete()
         .eq('id', dbId)
         .select('id')
-      if (!error && deletedByDbId && deletedByDbId.length > 0) return true
+      if (!error && deletedByDbId && deletedByDbId.length > 0) deletedAny = true
     }
 
-    if (String(id).includes('-')) {
-      const { data: deletedDirect, error } = await supabase
+    // S'assurer qu'aucun doublon fantôme partageant exactement le même details.id ne subsiste après rafraîchissement
+    if (id) {
+      const { data: rows } = await supabase
         .from('logs')
-        .delete()
-        .eq('id', id)
-        .select('id')
-      if (!error && deletedDirect && deletedDirect.length > 0) return true
-    }
+        .select('id, details')
+        .eq('entity', 'devis')
 
-    const { data: rows } = await supabase
-      .from('logs')
-      .select('id, details')
-      .eq('entity', 'devis')
-
-    const matchingRows = (rows || []).filter(r => r.details?.id === id || r.id === id || (dbId && r.id === dbId))
-    if (matchingRows.length > 0) {
+      const matchingRows = (rows || []).filter(r => r.details?.id === id || r.id === id || (dbId && r.id === dbId))
       for (const r of matchingRows) {
-        await supabase.from('logs').delete().eq('id', r.id)
+        const { data: delRows, error } = await supabase.from('logs').delete().eq('id', r.id).select('id')
+        if (!error && delRows && delRows.length > 0) deletedAny = true
       }
-      return true
     }
 
-    return false
+    return deletedAny
   } catch (e) {
     return false
   }

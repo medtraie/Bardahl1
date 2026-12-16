@@ -301,13 +301,13 @@ export default function Orders({ openWizardTrigger }) {
     setRemisePercent(order.remisePercent || 0)
     setRemiseMontant(order.remiseMontant || 0)
     setPromoNote(order.promoNote || '')
-    setSelectedPromoId('AUTO')
+    setSelectedPromoId(order.selectedPromoId || 'AUTO')
     setCommercialPromoChoices({})
     setCustomBatchRemise('')
 
-    // CMD-01 & CMD-02: Separate distinct gifts and attach unitsPerBox and packaging
+    // CMD-01 & CMD-02: Separate distinct gifts unless NONE mode (preserve manual gifts)
     const rawItems = order.items || []
-    const distinctGiftLines = rawItems.filter(i => {
+    const distinctGiftLines = order.selectedPromoId === 'NONE' ? [] : rawItems.filter(i => {
       const q = parseInt(i.qty !== undefined ? i.qty : (i.quantity !== undefined ? i.quantity : 0), 10)
       const p = parseFloat(i.priceTtc || i.unitPriceTtc || 0)
       const g = parseInt(i.qtyGratuit || i.freeQty || 0, 10)
@@ -325,7 +325,11 @@ export default function Orders({ openWizardTrigger }) {
       const upb = parseInt(i.unitsPerBox || catalogProd?.unitsPerBox || (catalogProd ? getProductUnitsPerCarton(catalogProd) : 12) || 12, 10) || 12
       const packaging = i.packaging || catalogProd?.packaging || ''
       const category = i.category || catalogProd?.category || catalogProd?.categoryId || 'Bardahl'
-      const priceTtc = parseFloat(i.priceTtc !== undefined ? i.priceTtc : (i.unitPriceTtc || catalogProd?.priceTtc || 0))
+      const isManualPrice = !!i.isPriceModified
+      const savedPrice = parseFloat(i.priceTtc !== undefined ? i.priceTtc : (i.unitPriceTtc || catalogProd?.priceTtc || 0))
+      const priceTtc = (!isManualPrice && catalogProd && parseFloat(catalogProd.priceTtc || catalogProd.unitPriceTtc || 0) > 0)
+        ? parseFloat(catalogProd.priceTtc || catalogProd.unitPriceTtc)
+        : savedPrice
       const unitQty = parseInt(i.qty !== undefined ? i.qty : (i.quantity !== undefined ? i.quantity : 1), 10)
       const recordedFreeUnits = parseInt(i.qtyGratuit !== undefined ? i.qtyGratuit : (i.freeQty || 0), 10)
 
@@ -337,6 +341,7 @@ export default function Orders({ openWizardTrigger }) {
         packaging,
         unitsPerBox: upb,
         priceTtc,
+        isPriceModified: isManualPrice,
         qty: unitQty,
         initialQty: unitQty,
         qtyGratuit: recordedFreeUnits,
@@ -686,7 +691,7 @@ export default function Orders({ openWizardTrigger }) {
     if (promo.targetType === 'FAMILY') {
       let defaultCtns = parseInt(promo.threshold || 1, 10) || 1
       if (promo.tiers && Array.isArray(promo.tiers) && promo.tiers.length > 0) {
-        const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || (t.freeGifts && t.freeGifts.length > 0) || parseFloat(t.voucherAmount || 0) > 0))
+        const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || (t.freeGifts && t.freeGifts.length > 0) || parseFloat(t.voucherAmount || 0) > 0 || parseFloat(t.unitPrice || 0) > 0))
         const targetTier = validTiers.length > 0 ? validTiers[0] : promo.tiers[0]
         defaultCtns = Math.max(1, parseInt(targetTier.min !== undefined ? targetTier.min : (targetTier.threshold || 1), 10) || 1)
       }
@@ -723,7 +728,7 @@ export default function Orders({ openWizardTrigger }) {
     let targetThreshold = promo.threshold || 10
 
     if (promo.tiers && Array.isArray(promo.tiers) && promo.tiers.length > 0) {
-      const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || parseFloat(t.voucherAmount || 0) > 0))
+      const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || parseFloat(t.voucherAmount || 0) > 0 || parseFloat(t.unitPrice || 0) > 0))
       const targetTier = validTiers.length > 0 ? validTiers[0] : promo.tiers[0]
       targetThreshold = targetTier.min !== undefined && targetTier.min !== null ? parseFloat(targetTier.min) : (targetTier.threshold || 10)
     }
@@ -975,10 +980,13 @@ export default function Orders({ openWizardTrigger }) {
           earnedFreeUnits = sp.qtyGratuit
         }
 
+        const promoUnitPrice = promoAnalysis.appliedUnitPrices && promoAnalysis.appliedUnitPrices[idx] !== undefined ? promoAnalysis.appliedUnitPrices[idx] : null
         const effectiveUnitPrice = getEffectiveOrderUnitPrice(sp, idx)
         return {
           ...sp,
           priceTtc: effectiveUnitPrice,
+          isPriceModified: !!sp.isPriceModified,
+          promoUnitPriceApplied: promoUnitPrice !== null && !sp.isPriceModified,
           qtyGratuit: earnedFreeUnits,
           remisePercent: finalPct,
           promoDiscountPercent: promoDiscount,
@@ -1025,6 +1033,7 @@ export default function Orders({ openWizardTrigger }) {
     const hasAnormalPrice = combinedItems.some(item => {
       const q = (item.qty !== undefined && item.qty !== null) ? item.qty : ((item.quantity !== undefined && item.quantity !== null) ? item.quantity : 0)
       if (q <= 0) return false // pure sample or free promotion item
+      if (item.promoUnitPriceApplied) return false // tarif dégressif officiel Type 5
       if (item.isPriceModified) return true
       const catProd = products.find(cp => cp.id === item.productId || cp.reference === item.reference)
       if (catProd && (catProd.priceTtc || catProd.unitPriceTtc)) {
@@ -1039,6 +1048,8 @@ export default function Orders({ openWizardTrigger }) {
         ...editingOrder,
         orderNumber: activeOrderNumber,
         clientName: client ? client.companyName : editingOrder.clientName,
+        clientCity: client ? (client.city || '') : (editingOrder.clientCity || ''),
+        clientIce: client ? (client.ice || '') : (editingOrder.clientIce || ''),
         paymentMethod: paymentMethod,
         modeExpedition: modeExpedition,
         remarque: remarque,
@@ -1047,6 +1058,7 @@ export default function Orders({ openWizardTrigger }) {
         avoirDeduction: avoirDeductionAmount,
         avoirOrderNumber: activeAvoirOrderNumber,
         promoNote: finalPromoNote,
+        selectedPromoId: selectedPromoId || 'AUTO',
         status: isAdmin ? (editingOrder?.status || 'VALIDATED') : 'EN_ATTENTE',
         totalHt: totalHt,
         totalDiscount: totalDiscountAmount,
@@ -1082,6 +1094,8 @@ export default function Orders({ openWizardTrigger }) {
         commercialName: isUserAdmin ? 'Créé par Administrateur' : (currentUser?.name || "Commercial Bardahl"),
         commercialEmail: isUserAdmin ? 'bardahl@gmail.com' : (currentUser?.email || "commercial@bardahl.ma"),
         clientName: client ? client.companyName : "Client Bardahl",
+        clientCity: client ? (client.city || '') : '',
+        clientIce: client ? (client.ice || '') : '',
         paymentMethod: paymentMethod,
         modeExpedition: modeExpedition,
         remarque: remarque,
@@ -1090,6 +1104,7 @@ export default function Orders({ openWizardTrigger }) {
         avoirDeduction: avoirDeductionAmount,
         avoirOrderNumber: activeAvoirOrderNumber,
         promoNote: finalPromoNote,
+        selectedPromoId: selectedPromoId || 'AUTO',
         status: isAdmin ? "VALIDATED" : "EN_ATTENTE",
         totalHt: totalHt,
         totalDiscount: totalDiscountAmount,

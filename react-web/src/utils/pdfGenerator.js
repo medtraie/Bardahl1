@@ -71,9 +71,19 @@ export function renderOrderPage(doc, order) {
   doc.text("Code I.C.E. Client : " + (order.clientIce || "-"), 18, 89)
   doc.text("Ville : " + (order.clientCity || "-"), 18, 95)
 
+  const orderStatusLabels = {
+    VALIDATED: 'Validée',
+    EN_ATTENTE: 'En Attente',
+    DRAFT: 'En Attente',
+    SENT: 'Envoyée',
+    DELIVERED: 'Livrée',
+    CANCELLED: 'Annulée'
+  }
+  const formattedOrderStatus = orderStatusLabels[String(order.status || 'VALIDATED').toUpperCase()] || order.status || 'Validée'
+
   doc.text("Mode de Paiement : " + (order.paymentMethod || "Chèque"), 115, 77)
   doc.text("Mode d'Expédition : " + (order.modeExpedition || "Transport Bardahl"), 115, 83)
-  doc.text("Statut Commande : " + (order.status || "VALIDATED"), 115, 89)
+  doc.text("Statut Commande : " + formattedOrderStatus, 115, 89)
 
   // 4. Products Table (With Robust Fallback for Items)
   let itemsList = (order.items && order.items.length > 0)
@@ -136,7 +146,7 @@ export function renderOrderPage(doc, order) {
 
   doc.autoTable({
     startY: 102,
-    head: [['Réf.', 'Désignation de la Marchandise', 'Qté', 'Gratuité', 'P.U. TTC', 'Remise', 'P.U. Net TTC', 'Total Net TTC']],
+    head: [['Réf.', 'Désignation', 'Qté', 'Gratuité', 'P.U. TTC', 'Remise', 'P.U. Net TTC', 'Total Net TTC']],
     body: rows,
     headStyles: {
       fillColor: [20, 23, 31],
@@ -313,7 +323,7 @@ export function renderOrderPage(doc, order) {
   doc.setFontSize(8.5)
   doc.setFont('helvetica', 'normal')
   doc.setTextColor(45, 55, 72)
-  doc.text("Montant HT :", 123, tY)
+  doc.text("Montant H.T. :", 123, tY)
   doc.text((order.totalHt || (order.totalTtc / 1.20) || 0).toFixed(2) + " DH", 191, tY, { align: 'right' })
 
   if (totalFreeUnits > 0) {
@@ -330,7 +340,7 @@ export function renderOrderPage(doc, order) {
     tY += 6
     doc.setTextColor(229, 57, 53)
     doc.setFont('helvetica', 'bold')
-    doc.text("Remises Lignes :", 123, tY)
+    doc.text("Remise Accordée :", 123, tY)
     doc.text("-" + order.totalDiscount.toFixed(2) + " DH", 191, tY, { align: 'right' })
     doc.setFont('helvetica', 'normal')
     doc.setTextColor(45, 55, 72)
@@ -340,7 +350,7 @@ export function renderOrderPage(doc, order) {
     tY += 6
     doc.setTextColor(230, 81, 0)
     doc.setFont('helvetica', 'bold')
-    doc.text("Bon d'Achat Immédiat :", 123, tY)
+    doc.text("Bon d'Achat :", 123, tY)
     doc.text("-" + parseFloat(order.voucherDiscount).toFixed(2) + " DH", 191, tY, { align: 'right' })
     doc.setFont('helvetica', 'normal')
     doc.setTextColor(45, 55, 72)
@@ -1036,9 +1046,18 @@ export function renderDevisPage(doc, devis) {
   doc.text("Code I.C.E. Client : " + (devis.clientIce || "-"), 18, 89)
   doc.text("Ville : " + (devis.clientCity || "-"), 18, 95)
 
+  const devisStatusLabels = {
+    EN_ATTENTE: 'En Attente',
+    VALIDE: 'Validé',
+    VALIDATED: 'Validé',
+    CONVERTI: 'Converti',
+    EXPIRE: 'Expiré'
+  }
+  const formattedDevisStatus = devisStatusLabels[String(devis.status || 'EN_ATTENTE').toUpperCase()] || devis.status || 'En Attente'
+
   doc.text("Mode de Paiement : " + (devis.paymentMethod || "Chèque"), 115, 77)
   doc.text("Mode d'Expédition : " + (devis.modeExpedition || "Transport Bardahl"), 115, 83)
-  doc.text("Statut Devis : " + (devis.status || "EN_ATTENTE"), 115, 89)
+  doc.text("Statut Devis : " + formattedDevisStatus, 115, 89)
 
   // 4. Products Table (Harmonized with Order PDF: includes Gratuité & Gifts)
   let itemsList = (devis.items && devis.items.length > 0) ? devis.items : []
@@ -1070,7 +1089,7 @@ export function renderDevisPage(doc, devis) {
       puTtc = 0
     }
 
-    const colDisplay = isPureGift ? '0 un' : (cartons > 0 ? `${cartons} ct (${qty} un)` : `${qty} un`)
+    const colDisplay = qty.toString()
     const gratuitText = qtyGratuit > 0 ? `+${qtyGratuit} Offert` : '-'
     const puNetTtc = isPureGift ? 0 : (puTtc * (1 - remise / 100))
     const lineTotal = puNetTtc * qty
@@ -1089,30 +1108,30 @@ export function renderDevisPage(doc, devis) {
 
   doc.autoTable({
     startY: 102,
-    head: [['Réf.', 'Désignation de la Marchandise', 'Qté / Colis', 'Gratuité', 'P.U. TTC', 'Remise', 'P.U. Net TTC', 'Total Net TTC']],
+    head: [['Réf.', 'Désignation', 'Qté', 'Gratuité', 'P.U. TTC', 'Remise', 'P.U. Net TTC', 'Total Net TTC']],
     body: rows,
     theme: 'grid',
     headStyles: {
       fillColor: [20, 23, 31],
       textColor: [255, 208, 0],
       fontStyle: 'bold',
-      fontSize: 7.3,
+      fontSize: 7.5,
       halign: 'left'
     },
     styles: {
-      fontSize: 7.3,
-      textColor: [30, 41, 59],
+      fontSize: 7.5,
+      textColor: [26, 32, 44],
       cellPadding: 2.2
     },
     columnStyles: {
       0: { cellWidth: 18, fontStyle: 'bold' },
       1: { cellWidth: 'auto' },
-      2: { cellWidth: 20, halign: 'center' },
-      3: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
-      4: { cellWidth: 19, halign: 'right' },
+      2: { cellWidth: 12, halign: 'center' },
+      3: { cellWidth: 17, halign: 'center', fontStyle: 'bold' },
+      4: { cellWidth: 20, halign: 'right' },
       5: { cellWidth: 13, halign: 'center' },
-      6: { cellWidth: 21, halign: 'right' },
-      7: { cellWidth: 23, halign: 'right', fontStyle: 'bold' }
+      6: { cellWidth: 22, halign: 'right' },
+      7: { cellWidth: 24, halign: 'right', fontStyle: 'bold' }
     },
     didParseCell: function (data) {
       if (data.section === 'body' && orderedList[data.row.index] && isPureGiftRow(orderedList[data.row.index])) {
@@ -1160,14 +1179,15 @@ export function renderDevisPage(doc, devis) {
     finalY += noteBoxHeight + 4
   }
 
-  // 5. Financial Summary Box
+  // 5. Financial Summary Box (Harmonisé Web & Mobile — Devis & Bon de Commande)
   const totalTtc = parseFloat(devis.totalTtc || 0)
   const totalHt = parseFloat(devis.totalHt || (totalTtc / 1.20))
   const totalTva = parseFloat(devis.totalTva || (totalTtc - totalHt))
   const totalDiscount = parseFloat(devis.totalDiscount || 0)
+  const voucherDiscount = parseFloat(devis.voucherDiscount || 0)
   const totalFreeUnits = orderedList.reduce((sum, i) => sum + parseInt(i.qtyGratuit !== undefined ? i.qtyGratuit : (i.freeQuantity || 0), 10), 0)
 
-  const summaryBoxHeight = 28 + (totalDiscount > 0 ? 6 : 0) + (totalFreeUnits > 0 ? 6 : 0)
+  const summaryBoxHeight = 32 + (totalFreeUnits > 0 ? 6 : 0) + (totalDiscount > 0 ? 6 : 0) + (voucherDiscount > 0 ? 6 : 0)
 
   if (finalY > 230) {
     doc.addPage()
@@ -1175,49 +1195,59 @@ export function renderDevisPage(doc, devis) {
   }
 
   doc.setFillColor(248, 249, 250)
-  doc.setDrawColor(226, 232, 240)
-  doc.roundedRect(120, finalY, 76, summaryBoxHeight, 2, 2, 'FD')
+  doc.setDrawColor(203, 213, 224)
+  doc.roundedRect(118, finalY, 78, summaryBoxHeight, 3, 3, 'FD')
 
-  let rowY = finalY + 6
+  let rowY = finalY + 7
   doc.setFontSize(8.5)
   doc.setFont('helvetica', 'normal')
-  doc.setTextColor(74, 85, 104)
+  doc.setTextColor(45, 55, 72)
+
+  doc.text("Montant H.T. :", 123, rowY)
+  doc.text(totalHt.toFixed(2) + " DH", 191, rowY, { align: 'right' })
 
   if (totalFreeUnits > 0) {
-    doc.text("Articles Offerts :", 124, rowY)
-    doc.setTextColor(22, 163, 74)
-    doc.setFont('helvetica', 'bold')
-    doc.text(`+${totalFreeUnits} U (0.00 DH)`, 192, rowY, { align: 'right' })
     rowY += 6
+    doc.setTextColor(56, 142, 60)
+    doc.setFont('helvetica', 'bold')
+    doc.text("Articles Offerts :", 123, rowY)
+    doc.text(`+${totalFreeUnits} U (0.00 DH)`, 191, rowY, { align: 'right' })
     doc.setFont('helvetica', 'normal')
-    doc.setTextColor(74, 85, 104)
+    doc.setTextColor(45, 55, 72)
   }
 
   if (totalDiscount > 0) {
-    doc.text("Total Remise Accordée :", 124, rowY)
-    doc.setTextColor(239, 68, 68)
-    doc.setFont('helvetica', 'bold')
-    doc.text("-" + totalDiscount.toFixed(2) + " DH", 192, rowY, { align: 'right' })
     rowY += 6
+    doc.setTextColor(229, 57, 53)
+    doc.setFont('helvetica', 'bold')
+    doc.text("Remise Accordée :", 123, rowY)
+    doc.text("-" + totalDiscount.toFixed(2) + " DH", 191, rowY, { align: 'right' })
     doc.setFont('helvetica', 'normal')
-    doc.setTextColor(74, 85, 104)
+    doc.setTextColor(45, 55, 72)
   }
 
-  doc.text("Total Hors Taxes (H.T.) :", 124, rowY)
-  doc.text(totalHt.toFixed(2) + " DH", 192, rowY, { align: 'right' })
+  if (voucherDiscount > 0) {
+    rowY += 6
+    doc.setTextColor(230, 81, 0)
+    doc.setFont('helvetica', 'bold')
+    doc.text("Bon d'Achat :", 123, rowY)
+    doc.text("-" + voucherDiscount.toFixed(2) + " DH", 191, rowY, { align: 'right' })
+    doc.setFont('helvetica', 'normal')
+    doc.setTextColor(45, 55, 72)
+  }
+
   rowY += 6
+  doc.text("TVA (20%) :", 123, rowY)
+  doc.text(totalTva.toFixed(2) + " DH", 191, rowY, { align: 'right' })
 
-  doc.text("TVA Légale (20%) :", 124, rowY)
-  doc.text(totalTva.toFixed(2) + " DH", 192, rowY, { align: 'right' })
-  rowY += 8
-
-  doc.setFillColor(20, 23, 31)
-  doc.rect(120, rowY - 5, 76, 9, 'F')
+  rowY += 5
+  doc.setFillColor(255, 208, 0)
+  doc.roundedRect(121, rowY, 72, 9, 2, 2, 'F')
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(10)
-  doc.setTextColor(255, 208, 0)
-  doc.text("TOTAL NET TTC :", 124, rowY + 1)
-  doc.text(totalTtc.toFixed(2) + " DH", 192, rowY + 1, { align: 'right' })
+  doc.setTextColor(13, 15, 18)
+  doc.text("TOTAL NET TTC :", 124, rowY + 6.5)
+  doc.text(totalTtc.toFixed(2) + " DH", 190, rowY + 6.5, { align: 'right' })
 
   // Notes & Signatures Box
   const sigY = finalY + summaryBoxHeight + 6

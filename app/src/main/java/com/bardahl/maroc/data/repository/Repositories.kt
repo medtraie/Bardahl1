@@ -199,6 +199,32 @@ class OrderRepository(
         }
         return flow.map { entities ->
             entities.map { e ->
+                var selectedPromo = "AUTO"
+                var city = ""
+                var ice = ""
+                var payment = "Chèque"
+                var expedition = "Transport Bardahl"
+                var remarque = ""
+                var promoNote = ""
+                var remPct = 0.0
+                var remMnt = 0.0
+                var voucher = 0.0
+                val obs = e.observations?.trim().orEmpty()
+                if (obs.startsWith("{") && obs.endsWith("}")) {
+                    try {
+                        val j = org.json.JSONObject(obs)
+                        selectedPromo = j.optString("selectedPromoId", "AUTO").ifBlank { "AUTO" }
+                        city = j.optString("clientCity", "")
+                        ice = j.optString("clientIce", "")
+                        payment = j.optString("paymentMethod", "Chèque")
+                        expedition = j.optString("modeExpedition", "Transport Bardahl")
+                        remarque = j.optString("remarque", "")
+                        promoNote = j.optString("promoNote", "")
+                        remPct = j.optDouble("remisePercent", 0.0)
+                        remMnt = j.optDouble("remiseMontant", 0.0)
+                        voucher = j.optDouble("voucherDiscount", 0.0)
+                    } catch (_: Exception) {}
+                }
                 Order(
                     id = e.id,
                     orderNumber = e.orderNumber,
@@ -206,8 +232,18 @@ class OrderRepository(
                     commercialName = e.commercialName,
                     clientId = e.clientId,
                     clientName = e.clientName,
+                    clientCity = city,
+                    clientIce = ice,
                     orderDate = e.orderDate,
                     status = try { OrderStatus.valueOf(e.status) } catch (ex: Exception) { OrderStatus.DRAFT },
+                    paymentMethod = payment,
+                    modeExpedition = expedition,
+                    remarque = remarque,
+                    promoNote = promoNote,
+                    selectedPromoId = selectedPromo,
+                    remisePercent = remPct,
+                    remiseMontant = remMnt,
+                    voucherDiscount = voucher,
                     totalHt = e.totalHt,
                     totalDiscount = e.totalDiscount,
                     totalTva = e.totalTva,

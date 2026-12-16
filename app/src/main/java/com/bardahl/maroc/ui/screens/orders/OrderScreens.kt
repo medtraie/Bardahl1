@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -317,7 +318,7 @@ fun OrderListScreen(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(filteredOrders) { order ->
+                    itemsIndexed(filteredOrders, key = { idx, o -> "${o.id}_$idx" }) { _, order ->
                         OrderCardDetailed(
                             order = order,
                             onPdfClick = {
@@ -561,8 +562,10 @@ fun OrderCreateScreen(
             selectedItems = purchasedLines.map { item ->
                 val meta = products.find { it.id == item.productId || it.reference == item.productReference }
                 val upb = meta?.unitsPerBox ?: (if (item.unitsPerBox > 0) item.unitsPerBox else 12)
-                val isModified = item.isPriceModified || (meta != null && Math.abs(item.unitPriceTtc - meta.unitPriceTtc) > 0.05)
+                val isModified = item.isPriceModified
+                val baseUnitPrice = if (!isModified && meta != null && meta.unitPriceTtc > 0.0) meta.unitPriceTtc else item.unitPriceTtc
                 item.copy(
+                    unitPriceTtc = baseUnitPrice,
                     unitsPerBox = upb,
                     initialQuantity = item.quantity,
                     initialFreeQuantity = item.freeQuantity,
@@ -631,7 +634,7 @@ fun OrderCreateScreen(
         // PROMO-ALL-02: Pour une promotion liée à une famille, ne sélectionner aucun produit automatiquement
         if (promo.targetType == PromoTargetType.FAMILY) {
             val defaultCtns = if (promo.tiers.isNotEmpty()) {
-                val valid = promo.tiers.filter { it.discountPercent > 0 || it.freeQuantity > 0 || it.freeGifts.isNotEmpty() || it.voucherAmount > 0 }
+                val valid = promo.tiers.filter { it.discountPercent > 0 || it.freeQuantity > 0 || it.freeGifts.isNotEmpty() || it.voucherAmount > 0 || (promo.type == PromotionType.TYPE_5 && (it.unitPrice ?: 0.0) > 0.0) }
                 val t = valid.firstOrNull() ?: promo.tiers.first()
                 (if (t.min > 0.0) t.min else t.threshold.toDouble()).toInt().coerceAtLeast(1)
             } else promo.threshold.toInt().coerceAtLeast(1)

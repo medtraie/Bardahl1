@@ -367,9 +367,7 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
         viewModelScope.launch {
             try {
                 val remote = supabaseService.fetchDevis()
-                if (remote.isNotEmpty()) {
-                    _devis.value = remote
-                }
+                _devis.value = remote.distinctBy { it.id }
             } catch (e: Throwable) {
                 e.printStackTrace()
             }
@@ -430,7 +428,7 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
             orderRepository.saveOrder(finalizedOrder)
             try {
                 val remote = orderRepository.fetchRemoteOrdersDirectly()
-                val merged = (listOf(finalizedOrder) + remote).distinctBy { it.id }
+                val merged = (listOf(finalizedOrder) + remote).distinctBy { it.orderNumber.ifBlank { it.id } }
                 _orders.value = merged
             } catch (e: Throwable) {
                 e.printStackTrace()
@@ -445,7 +443,7 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
             _editingOrder.value = null
             try {
                 val remote = orderRepository.fetchRemoteOrdersDirectly()
-                val merged = (listOf(order) + remote).distinctBy { it.id }
+                val merged = (listOf(order) + remote).distinctBy { it.orderNumber.ifBlank { it.id } }
                 _orders.value = merged
             } catch (e: Throwable) {
                 e.printStackTrace()
@@ -515,6 +513,7 @@ class OrderViewModel(private val orderRepository: OrderRepository) : ViewModel()
             modeExpedition = targetDevis.modeExpedition,
             remarque = if (targetDevis.remarque.isNotBlank()) "[Converti depuis Devis ${targetDevis.devisNumber}] ${targetDevis.remarque}" else "Converti depuis Devis ${targetDevis.devisNumber}",
             promoNote = targetDevis.promoNote ?: "",
+            selectedPromoId = targetDevis.selectedPromoId,
             remisePercent = targetDevis.remisePercent,
             remiseMontant = targetDevis.remiseMontant,
             voucherDiscount = targetDevis.voucherDiscount,

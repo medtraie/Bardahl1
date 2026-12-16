@@ -53,10 +53,21 @@ fun DevisScreen(
     onNavigateToOrders: () -> Unit = {}
 ) {
     val devisList by orderViewModel.devis.collectAsState()
+    val allClients by clientViewModel.clientsList.collectAsState()
     val authState by authViewModel.authState.collectAsState()
     val currentUser = (authState as? AuthState.Success)?.user
     val isAdmin = currentUser?.role == UserRole.ADMIN
     val context = LocalContext.current
+
+    val enrichDevisForPdf: (Devis) -> Devis = { d ->
+        val cli = allClients.find { it.id == d.clientId || it.companyName.equals(d.clientName, ignoreCase = true) }
+        if (cli != null) {
+            d.copy(
+                clientCity = d.clientCity.ifBlank { cli.city },
+                clientIce = d.clientIce.ifBlank { cli.ice }
+            )
+        } else d
+    }
 
     // Scoped visibility: Commercial sees only their own quotes, Admin sees all
     val userCommId = currentUser?.id ?: ""
@@ -307,9 +318,9 @@ fun DevisScreen(
                 ) {
                     itemsIndexed(filteredDevis, key = { idx, d -> "${d.id}_$idx" }) { _, devis ->
                         DevisCard(
-                            devis = devis,
+                            devis = enrichDevisForPdf(devis),
                             onPdfClick = {
-                                PdfGenerator.generateDevisPdf(context, devis)
+                                PdfGenerator.generateDevisPdf(context, enrichDevisForPdf(devis))
                                 Toast.makeText(context, "Téléchargement Devis PDF en cours...", Toast.LENGTH_SHORT).show()
                             },
                             onClick = {
@@ -520,7 +531,7 @@ fun DevisScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                PdfGenerator.generateDevisPdf(context, devis)
+                                PdfGenerator.generateDevisPdf(context, enrichDevisForPdf(devis))
                                 Toast.makeText(context, "Téléchargement Devis PDF en cours...", Toast.LENGTH_SHORT).show()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = BardahlYellow),
@@ -923,7 +934,8 @@ fun CreateDevisDialog(
         }.map { item ->
             val catProd = products.find { it.id == item.productId || it.reference == item.productReference }
             val resolvedUpb = catProd?.unitsPerBox ?: item.unitsPerBox.coerceAtLeast(1)
-            item.copy(unitsPerBox = resolvedUpb, initialQuantity = item.quantity, initialFreeQuantity = item.freeQuantity)
+            val baseUnitPrice = if (!item.isPriceModified && catProd != null && catProd.unitPriceTtc > 0.0) catProd.unitPriceTtc else item.unitPriceTtc
+            item.copy(unitPriceTtc = baseUnitPrice, unitsPerBox = resolvedUpb, initialQuantity = item.quantity, initialFreeQuantity = item.freeQuantity)
         }
     }
     var selectedProductsList by remember(initialDevis) { mutableStateOf(initialPurchasedItems) }
@@ -1003,7 +1015,7 @@ fun CreateDevisDialog(
         // PROMO-ALL-02: Pour une promotion liée à une famille, ne sélectionner aucun produit automatiquement
         if (promo.targetType == PromoTargetType.FAMILY) {
             val defaultCtns = if (promo.tiers.isNotEmpty()) {
-                val valid = promo.tiers.filter { it.discountPercent > 0 || it.freeQuantity > 0 || it.freeGifts.isNotEmpty() || it.voucherAmount > 0 }
+                val valid = promo.tiers.filter { it.discountPercent > 0 || it.freeQuantity > 0 || it.freeGifts.isNotEmpty() || it.voucherAmount > 0 || (promo.type == PromotionType.TYPE_5 && (it.unitPrice ?: 0.0) > 0.0) }
                 val t = valid.firstOrNull() ?: promo.tiers.first()
                 (if (t.min > 0.0) t.min else t.threshold.toDouble()).toInt().coerceAtLeast(1)
             } else promo.threshold.toInt().coerceAtLeast(1)

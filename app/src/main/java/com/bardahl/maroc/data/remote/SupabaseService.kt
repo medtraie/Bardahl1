@@ -516,7 +516,10 @@ class SupabaseService(
             val commercialsList = getCachedCommercials()
             val commercialsMap = commercialsList.associateBy { it.id }
 
-            val conn = getConnection("orders?select=*&order=created_at.desc")
+            var conn = getConnection("orders?select=*,client:client_id(id,company_name,city,ice)&order=created_at.desc")
+            if (conn.responseCode != 200) {
+                conn = getConnection("orders?select=*&order=created_at.desc")
+            }
             if (conn.responseCode == 200) {
                 val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
                 val jsonArray = JSONArray(jsonStr)
@@ -613,7 +616,18 @@ class SupabaseService(
                             customCommEmail.contains("bardahl@gmail.com", ignoreCase = true) ||
                             obs.contains("bardahl@gmail.com", ignoreCase = true)
 
-                    val clientName = if (customClientName.isNotBlank()) customClientName else "Client Bardahl"
+                    val joinedClient = obj.optJSONObject("client")
+                    val joinedClientName = joinedClient?.optString("company_name", "")?.takeIf { !it.equals("null", ignoreCase = true) }.orEmpty()
+                    val joinedClientCity = joinedClient?.optString("city", "")?.takeIf { !it.equals("null", ignoreCase = true) }.orEmpty()
+                    val joinedClientIce = joinedClient?.optString("ice", "")?.takeIf { !it.equals("null", ignoreCase = true) }.orEmpty()
+
+                    val clientName = when {
+                        customClientName.isNotBlank() -> customClientName
+                        joinedClientName.isNotBlank() -> joinedClientName
+                        else -> "Client Bardahl"
+                    }
+                    val resolvedClientCity = customClientCity.ifBlank { joinedClientCity }
+                    val resolvedClientIce = customClientIce.ifBlank { joinedClientIce }
                     val commName = if (isAdminOrder) {
                         "Créé par Administrateur"
                     } else if (customCommName.isNotBlank()) {
@@ -648,8 +662,8 @@ class SupabaseService(
                             commercialName = commName,
                             clientId = cId,
                             clientName = clientName,
-                            clientCity = customClientCity,
-                            clientIce = customClientIce,
+                            clientCity = resolvedClientCity,
+                            clientIce = resolvedClientIce,
                             orderDate = obj.optString("order_date", "2026-08-10").take(10),
                             status = st,
                             items = parsedItems,
@@ -748,6 +762,9 @@ class SupabaseService(
             }
 
             val json = JSONObject().apply {
+                if (order.id.length == 36 && order.id.count { it == '-' } == 4) {
+                    put("id", order.id)
+                }
                 put("order_number", order.orderNumber)
                 put("commercial_id", commId)
                 put("client_id", cId)
@@ -991,7 +1008,11 @@ class SupabaseService(
                             freeQuantity = obj.optInt("free_quantity", 0),
                             tiers = tiersList,
                             voucherAmount = obj.optDouble("voucher_amount", 0.0),
-                            unitPrice = if (obj.has("unit_price") && !obj.isNull("unit_price")) obj.optDouble("unit_price") else if (obj.has("unitPrice") && !obj.isNull("unitPrice")) obj.optDouble("unitPrice") else null,
+                            unitPrice = when {
+                                obj.has("unit_price") && !obj.isNull("unit_price") -> obj.optDouble("unit_price")
+                                obj.has("unitPrice") && !obj.isNull("unitPrice") -> obj.optDouble("unitPrice")
+                                else -> tiersList.firstOrNull { (it.unitPrice ?: 0.0) > 0.0 }?.unitPrice
+                            },
                             isActive = obj.optBoolean("is_active", true),
                             // PROMO-MOB-01 : une date vide (sans date de fin) ne doit jamais expirer la promotion (identique Web)
                             startDate = if (obj.isNull("start_date")) "" else obj.optString("start_date", ""),
@@ -1150,6 +1171,7 @@ class SupabaseService(
 
     suspend fun fetchDevis(): List<Devis> = withContext(Dispatchers.IO) {
         val list = mutableListOf<Devis>()
+        val seenLogicalIds = mutableSetOf<String>()
         try {
             val conn = getConnection("logs?entity=eq.devis&select=*&order=created_at.desc&limit=1000")
             if (conn.responseCode == 200) {
@@ -1158,6 +1180,8 @@ class SupabaseService(
                 for (i in 0 until jsonArray.length()) {
                     val row = jsonArray.getJSONObject(i)
                     val details = row.optJSONObject("details") ?: continue
+                    val logicalId = details.optString("id", "").ifBlank { row.getString("id") }
+                    if (!seenLogicalIds.add(logicalId)) continue
 
                     // Parse items
                     val itemsList = mutableListOf<OrderItem>()
@@ -1331,7 +1355,7 @@ class SupabaseService(
     suspend fun updateDevis(devis: Devis): Boolean = withContext(Dispatchers.IO) {
         try {
             val getConn = getConnection("logs?entity=eq.devis&select=id,details&order=created_at.desc&limit=1000")
-            var targetRowId: String? = null
+            val matchingRowIds = mutableListOf<String>()
             if (getConn.responseCode == 200) {
                 val str = getConn.inputStream.bufferedReader().use { it.readText() }
                 val arr = JSONArray(str)
@@ -1340,14 +1364,14 @@ class SupabaseService(
                     val rowId = r.optString("id", "")
                     val d = r.optJSONObject("details")
                     val dId = d?.optString("id", "") ?: ""
-                    if (dId == devis.id || rowId == devis.id) {
-                        targetRowId = rowId
-                        break
+                    if (rowId.isNotBlank() && (dId == devis.id || rowId == devis.id)) {
+                        matchingRowIds.add(rowId)
                     }
                 }
             }
 
-            if (targetRowId != null) {
+            if (matchingRowIds.isNotEmpty()) {
+                val targetRowId = matchingRowIds.first()
                 val patchConn = getConnection("logs?id=eq.$targetRowId", "PATCH")
                 patchConn.doOutput = true
 
@@ -1357,7 +1381,18 @@ class SupabaseService(
                 }
 
                 patchConn.outputStream.bufferedWriter().use { it.write(payload.toString()) }
-                return@withContext patchConn.responseCode in 200..299
+                val patchOk = patchConn.responseCode in 200..299
+
+                // Supprimer d'éventuelles lignes fantômes plus anciennes ayant exactement le même details.id
+                if (patchOk && matchingRowIds.size > 1) {
+                    for (dupRowId in matchingRowIds.drop(1)) {
+                        try {
+                            val delConn = getConnection("logs?id=eq.$dupRowId", "DELETE")
+                            delConn.responseCode
+                        } catch (_: Exception) {}
+                    }
+                }
+                return@withContext patchOk
             } else {
                 return@withContext postDevis(devis)
             }

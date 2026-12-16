@@ -233,6 +233,7 @@ function rowToOrder(row, extras = {}) {
     avoirDeduction: parseFloat(extras.avoirDeduction || parsedObs.avoirDeduction || 0),
     avoirOrderNumber: extras.avoirOrderNumber || parsedObs.avoirOrderNumber || '',
     totalFreeItems: parseInt(extras.totalFreeItems || parsedObs.totalFreeItems || totalFreeItems, 10),
+    selectedPromoId: extras.selectedPromoId || parsedObs.selectedPromoId || 'AUTO',
     appliedPromotions: extras.appliedPromotions || parsedObs.appliedPromotions || [],
     hasAnormalPrice: extras.hasAnormalPrice !== undefined ? !!extras.hasAnormalPrice : (parsedObs.hasAnormalPrice || false),
     items: items,
@@ -456,7 +457,12 @@ export function AppProvider({ children }) {
           order.commercialName = comm.name
           order.commercialEmail = comm.email
         }
-        if (client) order.clientName = client.companyName
+        if (client) {
+          order.clientName = client.companyName
+          order.clientCity = order.clientCity || client.city || ''
+          order.clientIce = order.clientIce || client.ice || ''
+          order.clientPhone = order.clientPhone || client.phone || ''
+        }
         return order
       })
 
@@ -467,14 +473,14 @@ export function AppProvider({ children }) {
       if (devisRows && Array.isArray(devisRows)) {
         const enrichedDevis = devisRows.map(d => {
           const comm = appComms.find(c => c.dbId === d.commercialDbId)
-          const cli = appClients.find(c => c.dbId === d.clientDbId)
+          const cli = appClients.find(c => c.dbId === d.clientDbId || (d.clientName && c.companyName && c.companyName.toLowerCase() === d.clientName.toLowerCase()))
           return {
             ...d,
             commercialName: comm ? comm.name : d.commercialName,
             commercialEmail: comm ? comm.email : d.commercialEmail,
             clientName: cli ? cli.companyName : d.clientName,
-            clientIce: cli ? cli.ice : d.clientIce,
-            clientCity: cli ? cli.city : d.clientCity
+            clientIce: (cli && cli.ice) ? cli.ice : d.clientIce,
+            clientCity: (cli && cli.city) ? cli.city : d.clientCity
           }
         })
         setDevis(enrichedDevis)
@@ -752,6 +758,7 @@ export function AppProvider({ children }) {
       modeExpedition: o.modeExpedition || 'Transport Bardahl',
       remarque: o.remarque || '',
       promoNote: o.promoNote || '',
+      selectedPromoId: o.selectedPromoId || 'AUTO',
       remisePercent: o.remisePercent || 0,
       remiseMontant: o.remiseMontant || 0,
       voucherDiscount: parseFloat(o.voucherDiscount) || 0,
@@ -784,6 +791,7 @@ export function AppProvider({ children }) {
       modeExpedition: o.modeExpedition || 'Transport Bardahl',
       remarque: o.remarque || '',
       promoNote: o.promoNote || '',
+      selectedPromoId: o.selectedPromoId || 'AUTO',
       remisePercent: o.remisePercent || 0,
       remiseMontant: o.remiseMontant || 0,
       voucherDiscount: parseFloat(o.voucherDiscount) || 0,
@@ -823,12 +831,15 @@ export function AppProvider({ children }) {
 
   // ── PRODUCTS CRUD ────────────────────────────────────────────────────────────
   const addProduct = useCallback(async (p) => {
+    const parsedStock = (p.stock !== null && p.stock !== undefined && p.stock !== '' && !Number.isNaN(parseInt(p.stock, 10)))
+      ? Math.max(0, parseInt(p.stock, 10))
+      : 0
     const newProd = {
       ...p,
       id: p.id || `prod_${Date.now()}`,
       unitsPerBox: parseInt(p.unitsPerBox, 10) || 1,
       priceTtc: parseFloat(p.priceTtc) || 0,
-      stock: parseInt(p.stock, 10) || 100,
+      stock: parsedStock,
       isCustom: true
     }
     setLocalProducts(prev => {
@@ -846,11 +857,14 @@ export function AppProvider({ children }) {
   }, [])
 
   const updateProduct = useCallback(async (p) => {
+    const parsedStock = (p.stock !== null && p.stock !== undefined && p.stock !== '' && !Number.isNaN(parseInt(p.stock, 10)))
+      ? Math.max(0, parseInt(p.stock, 10))
+      : 0
     const updatedProd = {
       ...p,
       unitsPerBox: parseInt(p.unitsPerBox, 10) || 1,
       priceTtc: parseFloat(p.priceTtc) || 0,
-      stock: parseInt(p.stock, 10) || 100
+      stock: parsedStock
     }
     setLocalProducts(prev => {
       const updated = prev.map(x => (x.id === p.id || (p.reference && x.reference === p.reference)) ? { ...x, ...updatedProd } : x)
@@ -893,7 +907,7 @@ export function AppProvider({ children }) {
             const g = parseInt(it.qtyGratuit, 10) || 0
             return sum + q + g
           }, 0)
-          const currentStock = parseInt(prod.stock !== undefined ? prod.stock : 100, 10)
+          const currentStock = (prod.stock !== undefined && prod.stock !== null && !Number.isNaN(parseInt(prod.stock, 10))) ? Math.max(0, parseInt(prod.stock, 10)) : 0
           const newStock = Math.max(0, currentStock - totalQtyDeducted)
           const updatedProd = { ...prod, stock: newStock }
           dbUpdateProduct(updatedProd).catch(e => console.warn('Supabase stock deduction error:', e))
@@ -925,7 +939,7 @@ export function AppProvider({ children }) {
             const g = parseInt(it.qtyGratuit, 10) || 0
             return sum + q + g
           }, 0)
-          const currentStock = parseInt(prod.stock !== undefined ? prod.stock : 100, 10)
+          const currentStock = (prod.stock !== undefined && prod.stock !== null && !Number.isNaN(parseInt(prod.stock, 10))) ? Math.max(0, parseInt(prod.stock, 10)) : 0
           const newStock = currentStock + totalQtyRestored
           const updatedProd = { ...prod, stock: newStock }
           dbUpdateProduct(updatedProd).catch(e => console.warn('Supabase stock restore error:', e))
@@ -974,6 +988,7 @@ export function AppProvider({ children }) {
       clientPhone: client?.phone || d.clientPhone || '',
       paymentMethod: d.paymentMethod || 'Chèque',
       modeExpedition: d.modeExpedition || 'Transport Bardahl',
+      selectedPromoId: d.selectedPromoId || 'AUTO',
       items: d.items || [],
       totalHt: parseFloat(d.totalHt) || 0,
       totalDiscount: parseFloat(d.totalDiscount) || 0,
@@ -995,20 +1010,29 @@ export function AppProvider({ children }) {
   }, [currentUser, commercials, clients, devis.length])
 
   const updateDevis = useCallback(async (d) => {
+    const targetDbId = d.dbId
     const targetId = d.id || d.dbId
     const updated = {
       ...d,
       updatedAt: new Date().toISOString()
     }
-    setDevis(prev => prev.map(x => (x.id === targetId || x.dbId === targetId) ? updated : x))
-    dbUpdateDevis(updated).catch(err => console.warn('Supabase devis update notice:', err))
+    setDevis(prev => prev.map(x => {
+      if (targetDbId && x.dbId) return x.dbId === targetDbId ? updated : x
+      return (x.id === targetId || x.dbId === targetId) ? updated : x
+    }))
+    await dbUpdateDevis(updated).catch(err => console.warn('Supabase devis update notice:', err))
     return updated
   }, [])
 
-  const deleteDevis = useCallback(async (id) => {
-    const target = devis.find(x => x.id === id || x.dbId === id)
-    setDevis(prev => prev.filter(x => x.id !== id && x.dbId !== id))
-    await dbDeleteDevis(id, target?.dbId).catch(err => console.warn('Supabase devis delete notice:', err))
+  const deleteDevis = useCallback(async (id, explicitDbId = null) => {
+    const target = devis.find(x => (explicitDbId && x.dbId === explicitDbId) || x.id === id || x.dbId === id)
+    const resolvedDbId = explicitDbId || target?.dbId || null
+    const resolvedAllDbIds = target?._allDbIds || null
+    setDevis(prev => prev.filter(x => {
+      if (resolvedDbId && x.dbId) return x.dbId !== resolvedDbId && x.id !== target?.id
+      return x.id !== id && x.dbId !== id
+    }))
+    await dbDeleteDevis(target?.id || id, resolvedDbId, resolvedAllDbIds).catch(err => console.warn('Supabase devis delete notice:', err))
   }, [devis])
 
   const convertDevisToOrder = useCallback(async (devisId, options = {}) => {
@@ -1041,6 +1065,7 @@ export function AppProvider({ children }) {
       remiseMontant: targetDevis.remiseMontant || 0,
       paymentMethod: targetDevis.paymentMethod || 'Chèque',
       modeExpedition: targetDevis.modeExpedition || 'Transport Bardahl',
+      selectedPromoId: targetDevis.selectedPromoId || 'AUTO',
       remarque: targetDevis.remarque ? `[Converti depuis Devis ${targetDevis.devisNumber}] ${targetDevis.remarque}` : `Converti depuis Devis ${targetDevis.devisNumber}`,
       items: targetDevis.items || [],
       appliedPromotions: targetDevis.appliedPromotions || [],

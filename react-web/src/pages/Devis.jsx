@@ -101,7 +101,7 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
       setSelectedPromoId(dev.selectedPromoId || 'AUTO')
       setCommercialPromoChoices({})
       const rawItems = dev.items || []
-      const distinctGiftLines = rawItems.filter(i => {
+      const distinctGiftLines = dev.selectedPromoId === 'NONE' ? [] : rawItems.filter(i => {
         const q = parseInt(i.qty !== undefined ? i.qty : (i.quantity !== undefined ? i.quantity : 0), 10)
         const p = parseFloat(i.priceTtc || i.unitPriceTtc || 0)
         const g = parseInt(i.qtyGratuit || i.freeQuantity || 0, 10)
@@ -114,8 +114,14 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
         const upb = parseInt(it.unitsPerBox || it.unitsPerCarton || catProd?.unitsPerBox || (catProd ? getProductUnitsPerCarton(catProd) : 12) || 12, 10) || 12
         const unitQty = parseInt(it.qty !== undefined ? it.qty : (it.quantity !== undefined ? it.quantity : 1), 10)
         const recordedFreeUnits = parseInt(it.qtyGratuit !== undefined ? it.qtyGratuit : (it.freeQuantity || 0), 10)
+        const isManualPrice = !!it.isPriceModified
+        const baseCatalogPrice = (!isManualPrice && catProd && parseFloat(catProd.priceTtc || catProd.unitPriceTtc || 0) > 0)
+          ? parseFloat(catProd.priceTtc || catProd.unitPriceTtc)
+          : parseFloat(it.priceTtc || it.unitPriceTtc || 0)
         return {
           ...it,
+          priceTtc: baseCatalogPrice,
+          isPriceModified: isManualPrice,
           unitsPerBox: upb,
           unitsPerCarton: upb,
           cartons: Math.floor(unitQty / upb),
@@ -359,7 +365,7 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
     if (promo.targetType === 'FAMILY') {
       let defaultCtns = parseInt(promo.threshold || 1, 10) || 1
       if (promo.tiers && Array.isArray(promo.tiers) && promo.tiers.length > 0) {
-        const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || (t.freeGifts && t.freeGifts.length > 0) || parseFloat(t.voucherAmount || 0) > 0))
+        const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || (t.freeGifts && t.freeGifts.length > 0) || parseFloat(t.voucherAmount || 0) > 0 || parseFloat(t.unitPrice || 0) > 0))
         const targetTier = validTiers.length > 0 ? validTiers[0] : promo.tiers[0]
         defaultCtns = Math.max(1, parseInt(targetTier.min !== undefined ? targetTier.min : (targetTier.threshold || 1), 10) || 1)
       }
@@ -400,7 +406,7 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
     let targetThreshold = promo.threshold || 1
 
     if (promo.tiers && Array.isArray(promo.tiers) && promo.tiers.length > 0) {
-      const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || parseFloat(t.voucherAmount || 0) > 0))
+      const validTiers = promo.tiers.filter(t => (parseFloat(t.discountPercent || 0) > 0 || parseInt(t.freeQuantity || 0, 10) > 0 || parseFloat(t.voucherAmount || 0) > 0 || parseFloat(t.unitPrice || 0) > 0))
       const targetTier = validTiers.length > 0 ? validTiers[0] : promo.tiers[0]
       targetThreshold = targetTier.min !== undefined && targetTier.min !== null ? parseFloat(targetTier.min) : (targetTier.threshold || 1)
     }
@@ -742,7 +748,7 @@ export default function Devis({ openWizardTrigger, setActiveTab }) {
   const handleDeleteDevis = async (dev) => {
     const confirmDelete = window.confirm(`Voulez-vous vraiment supprimer le devis N° ${dev.devisNumber} ?`)
     if (!confirmDelete) return
-    await deleteDevis(dev.id || dev.dbId)
+    await deleteDevis(dev.id || dev.dbId, dev.dbId || null)
   }
 
   // Change devis status (Admin or Commercial)
